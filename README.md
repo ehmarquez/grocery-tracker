@@ -25,7 +25,12 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
   store or receipt wording. A store-specific correction still wins over
   the global product rule.
 - **Honest unit prices.** Quantity + unit (each/kg/lb/L) are stored with every
-  line, so price history compares $/kg, not just pack totals.
+  line, so price history compares $/kg, not just pack totals. The review
+  screen has a price-per-unit field ($/kg, $/lb, …) kept in sync with the
+  line total both ways, and switching an item between kg and lb converts
+  quantity and price so the total holds. History always normalizes weight
+  to $/kg (1 kg = 2.20462 lb), so kg and lb purchases of a product form
+  one comparable series.
 - **Categories and stores on every item** — Meat, Produce, Dairy & Eggs,
   Bakery, Pantry, Frozen, Beverages, Snacks, Household, Personal Care, Other,
   plus any custom category you save. Lists filter by store/category and sort

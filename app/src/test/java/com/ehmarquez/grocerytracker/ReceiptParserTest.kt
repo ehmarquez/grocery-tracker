@@ -67,6 +67,30 @@ class ReceiptParserTest {
     }
 
     @Test
+    fun lbPurchasesNormalizeToKgForHistory() {
+        // $5.91/lb is $13.03/kg; kg and lb history must compare directly.
+        val byLb = LineItem(
+            productName = "Chicken Breast", quantity = 3.17, unit = "lb",
+            unitPriceCents = 591, lineTotalCents = 1872,
+        )
+        assertEquals("kg", byLb.normalizedUnitLabel)
+        assertEquals(1303L, byLb.normalizedUnitPriceCents)
+        val byKg = LineItem(
+            productName = "Chicken Breast", quantity = 1.44, unit = "kg",
+            lineTotalCents = 1872,
+        )
+        assertEquals(1300L, byKg.normalizedUnitPriceCents)
+        // OCR weight line in lb.
+        val receipt = ReceiptParser.parse(
+            "Walmart\nCHICKEN BREAST 18.72\n3.17 lb @ 5.91/lb\nTOTAL 18.72"
+        )
+        val chicken = receipt.items.single()
+        assertEquals("lb", chicken.unit)
+        assertEquals(1303L, chicken.normalizedUnitPriceCents)
+        assertEquals("kg", chicken.normalizedUnitLabel)
+    }
+
+    @Test
     fun parsesQuantityDetail() {
         val receipt = ReceiptParser.parse(
             """

@@ -594,6 +594,7 @@ private class ItemDraft(
     unit: String,
     lineTotal: String,
     val lowConfidence: Boolean,
+    unitPrice: String = "",
 ) {
     val originalProductName: String = productName
     var rawName by mutableStateOf(rawName)
@@ -604,7 +605,13 @@ private class ItemDraft(
     var quantity by mutableStateOf(quantity)
     var unit by mutableStateOf(unit)
     var lineTotal by mutableStateOf(lineTotal)
+    /** Price per one [unit] (e.g. $/lb or $/kg), kept in sync with line total. */
+    var unitPrice by mutableStateOf(unitPrice)
 }
+
+private fun trimNumberInput(value: Double): String =
+    if (value == value.toLong().toDouble()) value.toLong().toString()
+    else "%.3f".format(value).trimEnd('0').trimEnd('.')
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -640,6 +647,12 @@ fun ReceiptReviewScreen(
                         unit = item.unit,
                         lineTotal = centsToInput(item.lineTotalCents),
                         lowConfidence = item.lowConfidence,
+                        unitPrice = centsToInput(
+                            item.unitPriceCents
+                                ?: if (item.quantity > 0) {
+                                    Math.round(item.lineTotalCents / item.quantity)
+                                } else null
+                        ),
                     )
                 )
             }
@@ -786,31 +799,83 @@ fun ReceiptReviewScreen(
                                 }
                                 OutlinedTextField(
                                     value = item.quantity,
-                                    onValueChange = { item.quantity = it },
+                                    onValueChange = { value ->
+                                        item.quantity = value
+                                        val qty = value.toDoubleOrNull()
+                                        val price = parseMoneyToCents(item.unitPrice)
+                                        if (qty != null && qty > 0 && price != null) {
+                                            item.lineTotal = centsToInput(Math.round(qty * price))
+                                        }
+                                    },
                                     label = { Text("Qty") },
                                     modifier = Modifier.weight(0.7f),
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 )
                                 Box(modifier = Modifier.weight(0.8f)) {
-                                    DropdownField("Unit", item.unit, listOf("each", "kg", "lb", "L")) {
-                                        item.unit = it
+                                    DropdownField("Unit", item.unit, listOf("each", "kg", "lb", "L")) { newUnit ->
+                                        // Switching kg <-> lb converts qty and
+                                        // price-per-unit so the line total holds.
+                                        val qty = item.quantity.toDoubleOrNull()
+                                        val price = parseMoneyToCents(item.unitPrice)
+                                        if (qty != null && price != null) {
+                                            when {
+                                                item.unit == "kg" && newUnit == "lb" -> {
+                                                    item.quantity = trimNumberInput(qty * LineItem.LB_PER_KG)
+                                                    item.unitPrice = centsToInput(
+                                                        Math.round(price / LineItem.LB_PER_KG)
+                                                    )
+                                                }
+                                                item.unit == "lb" && newUnit == "kg" -> {
+                                                    item.quantity = trimNumberInput(qty / LineItem.LB_PER_KG)
+                                                    item.unitPrice = centsToInput(
+                                                        Math.round(price * LineItem.LB_PER_KG)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        item.unit = newUnit
                                     }
                                 }
                             }
-                            OutlinedTextField(
-                                value = item.lineTotal,
-                                onValueChange = { item.lineTotal = it },
-                                label = { Text("Line total $ (negative for coupons)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = item.unitPrice,
+                                    onValueChange = { value ->
+                                        item.unitPrice = value
+                                        val qty = item.quantity.toDoubleOrNull()
+                                        val price = parseMoneyToCents(value)
+                                        if (qty != null && qty > 0 && price != null) {
+                                            item.lineTotal = centsToInput(Math.round(qty * price))
+                                        }
+                                    },
+                                    label = { Text("Price $ / ${item.unit}") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                OutlinedTextField(
+                                    value = item.lineTotal,
+                                    onValueChange = { value ->
+                                        item.lineTotal = value
+                                        val qty = item.quantity.toDoubleOrNull()
+                                        val line = parseMoneyToCents(value)
+                                        if (qty != null && qty > 0 && line != null) {
+                                            item.unitPrice = centsToInput(Math.round(line / qty))
+                                        }
+                                    },
+                                    label = { Text("Line total $") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                            }
                             val qty = item.quantity.toDoubleOrNull()
                             val line = parseMoneyToCents(item.lineTotal)
-                            if (qty != null && qty > 0 && line != null) {
+                            if (qty != null && qty > 0 && line != null && item.unit == "lb") {
                                 Text(
-                                    "Unit price: ${formatMoney(Math.round(line / qty))} / ${item.unit}",
+                                    "History compares in kg: " +
+                                        "${formatMoney(Math.round(line / qty * LineItem.LB_PER_KG))} / kg",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -887,7 +952,7 @@ fun ReceiptReviewScreen(
                                 category = item.category.ifBlank { Categories.OTHER },
                                 quantity = item.quantity.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
                                 unit = item.unit,
-                                unitPriceCents = null,
+                                unitPriceCents = parseMoneyToCents(item.unitPrice),
                                 lineTotalCents = line,
                                 lowConfidence = false,
                             )

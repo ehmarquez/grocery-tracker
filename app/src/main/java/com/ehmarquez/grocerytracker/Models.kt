@@ -15,21 +15,34 @@ data class LineItem(
     val lineTotalCents: Long = 0,
     val lowConfidence: Boolean = false,
 ) {
-    /** Price per kg / L / each, when it can be derived honestly. */
+    /**
+     * Price per kg / L / each, when it can be derived honestly. Weight is
+     * always normalized to kg (lb purchases convert at [LB_PER_KG]) so kg
+     * and lb history for a product form one comparable series.
+     * [unitPriceCents], when set, is the price per one [unit] as entered.
+     */
     val normalizedUnitPriceCents: Long?
-        get() = when {
-            unitPriceCents != null -> unitPriceCents
-            quantity > 0.0 -> Math.round(lineTotalCents / quantity)
-            else -> null
+        get() {
+            val perUnit = unitPriceCents?.toDouble()
+                ?: if (quantity > 0.0) lineTotalCents / quantity else return null
+            val normalized = when (unit.lowercase()) {
+                "lb", "lbs" -> perUnit * LB_PER_KG
+                "g", "ml" -> perUnit * 1000.0
+                else -> perUnit
+            }
+            return Math.round(normalized)
         }
 
     val normalizedUnitLabel: String
         get() = when (unit.lowercase()) {
-            "kg", "g" -> "kg"
-            "lb", "lbs" -> "lb"
+            "kg", "g", "lb", "lbs" -> "kg"
             "l", "ml" -> "L"
             else -> "each"
         }
+
+    companion object {
+        const val LB_PER_KG = 2.2046226218
+    }
 }
 
 data class Receipt(

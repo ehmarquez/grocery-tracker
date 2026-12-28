@@ -66,7 +66,7 @@ class GroceryRepository(context: Context) {
 
     fun exportCsv(data: Data): String {
         val sb = StringBuilder()
-        sb.appendLine("date,store,product,raw_name,category,quantity,unit,unit_price_cad,line_total_cad,receipt_total_cad,source")
+        sb.appendLine("date,store,product,raw_name,category,quantity,unit,unit_price_cad,unit_price_per,line_total_cad,receipt_total_cad,source")
         for (receipt in data.receipts.sortedBy { it.date }) {
             for (item in receipt.items) {
                 sb.appendLine(
@@ -79,6 +79,7 @@ class GroceryRepository(context: Context) {
                         trimNumber(item.quantity),
                         csv(item.unit),
                         item.normalizedUnitPriceCents?.let { "%.2f".format(it / 100.0) } ?: "",
+                        item.normalizedUnitLabel,
                         "%.2f".format(item.lineTotalCents / 100.0),
                         receipt.totalCents?.let { "%.2f".format(it / 100.0) } ?: "",
                         receipt.source,
