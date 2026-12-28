@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ShoppingBasket
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -121,6 +123,7 @@ fun GroceryApp(repository: GroceryRepository) {
     var banner by remember { mutableStateOf<String?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<GroceryRepository.Data?>(null) }
 
     fun persist(newData: GroceryRepository.Data) {
         data = newData
@@ -223,6 +226,20 @@ fun GroceryApp(repository: GroceryRepository) {
         }
     }
 
+    val jsonImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: throw IllegalArgumentException("That file could not be read.")
+            pendingImport = repository.parseImport(text)
+        }.onFailure { e ->
+            banner = "Import failed: ${e.message ?: "that file could not be read."}"
+        }
+    }
+
     fun saveReceipt(receipt: Receipt) {
         val receipts = if (data.receipts.any { it.id == receipt.id }) {
             data.receipts.map { if (it.id == receipt.id) receipt else it }
@@ -267,6 +284,43 @@ fun GroceryApp(repository: GroceryRepository) {
             )
         }
         return
+    }
+
+    pendingImport?.let { imported ->
+        val receiptMerge = mergeReceipts(data.receipts, imported.receipts)
+        val aliasMerge = mergeAliases(data.aliases, imported.aliases)
+        val categoryMerge = mergeCategories(data.customCategories, imported.customCategories)
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Import backup?") },
+            text = {
+                Text(
+                    "This backup has ${imported.receipts.size} receipt(s). " +
+                        "${receiptMerge.added} are new and will be added; " +
+                        "${receiptMerge.skipped} are already on this device and will be kept as they are. " +
+                        "${aliasMerge.added} remembered name correction(s) and " +
+                        "${categoryMerge.added} custom category(ies) will be added. " +
+                        "Receipt photos are not part of the backup, so imported receipts will not have photos."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    persist(
+                        GroceryRepository.Data(
+                            receipts = receiptMerge.receipts,
+                            aliases = aliasMerge.aliases,
+                            customCategories = categoryMerge.categories,
+                        )
+                    )
+                    pendingImport = null
+                    banner = "Import complete: ${receiptMerge.added} receipt(s) added, " +
+                        "${receiptMerge.skipped} already here."
+                }) { Text("Merge") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) { Text("Cancel") }
+            },
+        )
     }
 
     Scaffold(
@@ -408,6 +462,7 @@ fun GroceryApp(repository: GroceryRepository) {
                             pendingExport = repository.exportJson(data)
                             exportLauncher.launch("grocery-tracker-backup.json")
                         },
+                        onImportJson = { jsonImportLauncher.launch(arrayOf("*/*")) },
                     )
                 }
             }
@@ -422,6 +477,7 @@ fun AddScreen(
     onManualReceipt: () -> Unit,
     onQuickItem: () -> Unit,
     onExportJson: () -> Unit,
+    onImportJson: () -> Unit,
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -443,8 +499,17 @@ fun AddScreen(
                 Spacer(Modifier.size(8.dp))
                 Text("Export JSON backup")
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onImportJson, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.FileUpload, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Import JSON backup (merge)")
+            }
             Text(
-                "Data is stored only on this phone. Export CSV from the top bar, or a JSON backup here.",
+                "Data is stored only on this phone. Export CSV from the top bar, or move data " +
+                    "between devices with a JSON backup: export here, import on the other device. " +
+                    "Import merges by receipt, so importing the same backup twice adds nothing. " +
+                    "Receipt photos stay on the device that scanned them.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
             )

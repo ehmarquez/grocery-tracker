@@ -31,8 +31,14 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
   increases, and recent receipts.
 - **Product price history**: search "chicken" for every purchase, latest /
   lowest / average unit price, best store so far, and a unit-price chart.
-- **Export** CSV (one row per item) or a JSON backup. Data lives only on the
-  phone, in the app's private storage, with receipt photos copied alongside.
+- **Export / import.** Export CSV (one row per item) or a JSON backup, and
+  import a JSON backup on another device. Import previews the backup, then
+  merges by receipt ID — receipts already present are kept as they are, so
+  importing the same backup twice adds nothing. Remembered name corrections
+  and custom categories merge too. Receipt photos are not part of the JSON
+  backup, so imported receipts arrive without photos. Data otherwise lives
+  only on the phone, in the app's private storage, with receipt photos
+  copied alongside; there is no account or sync.
 
 ## Design decisions
 
@@ -53,8 +59,9 @@ app/src/main/java/com/ehmarquez/grocerytracker/
   Screens.kt         Dashboard, receipts, items, product detail, charts
   ReceiptParser.kt   OCR text -> draft receipt (pure Kotlin, unit-tested)
   Models.kt          Receipt / LineItem / categories / money helpers
-  Repository.kt      Local JSON persistence, CSV/JSON export
-app/src/test/...     Parser tests (Costco, Walmart weight lines, aliases)
+  Repository.kt      Local JSON persistence, CSV/JSON export, backup parsing
+  DataMerge.kt       Import merge rules (pure Kotlin, unit-tested)
+app/src/test/...     Parser and merge tests (Costco, Walmart, aliases, import)
 ```
 
 ## Building

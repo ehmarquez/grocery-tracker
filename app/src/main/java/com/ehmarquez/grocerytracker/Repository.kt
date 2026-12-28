@@ -38,6 +38,31 @@ class GroceryRepository(context: Context) {
 
     fun exportJson(data: Data): String = encode(data).toString(2)
 
+    /**
+     * Parse a JSON backup exported by this app (possibly on another device).
+     * Throws IllegalArgumentException with a user-readable message when the
+     * file is not a Grocery Tracker backup or is from a newer format.
+     * Receipt photo paths are dropped: the backup holds data, not photos.
+     */
+    fun parseImport(text: String): Data {
+        val root = runCatching { JSONObject(text) }.getOrElse {
+            throw IllegalArgumentException("That file is not a Grocery Tracker JSON backup.")
+        }
+        if (!root.has("receipts")) {
+            throw IllegalArgumentException("That file is not a Grocery Tracker JSON backup.")
+        }
+        val version = root.optInt("version", 1)
+        if (version > 1) {
+            throw IllegalArgumentException(
+                "That backup uses format version $version, which is newer than this app understands. Update the app first."
+            )
+        }
+        val decoded = decode(root)
+        return decoded.copy(
+            receipts = decoded.receipts.map { it.copy(imagePaths = emptyList()) },
+        )
+    }
+
     fun exportCsv(data: Data): String {
         val sb = StringBuilder()
         sb.appendLine("date,store,product,raw_name,category,quantity,unit,unit_price_cad,line_total_cad,receipt_total_cad,source")
