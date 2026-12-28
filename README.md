@@ -19,6 +19,11 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
 - **Canonical products.** Raw receipt names (`KS CHKN BRST`) map to a
   normalized product (`Chicken Breast`). Corrections are remembered per
   store, so the next receipt from that store applies them automatically.
+  In the review screen, each item also has two override options: apply the
+  product/category to **all existing items** with that product, and/or
+  remember it for **all future items** read in as that product, from any
+  store or receipt wording. A store-specific correction still wins over
+  the global product rule.
 - **Honest unit prices.** Quantity + unit (each/kg/lb/L) are stored with every
   line, so price history compares $/kg, not just pack totals.
 - **Categories and stores on every item** — Meat, Produce, Dairy & Eggs,

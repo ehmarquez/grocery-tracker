@@ -107,6 +107,44 @@ class ReceiptParserTest {
     }
 
     @Test
+    fun productRuleAppliesAcrossStoresAndWordings() {
+        val rule = ProductRule(
+            matchProductKey = normalizeKey("Chicken Breast"),
+            productName = "Chicken Breast",
+            category = "Poultry",
+        )
+        val walmart = ReceiptParser.parse(
+            "Walmart\nCHICKEN BREAST 18.72\nTOTAL 18.72",
+            productRules = listOf(rule),
+        )
+        assertEquals("Poultry", walmart.items.single().category)
+        val costco = ReceiptParser.parse(
+            "COSTCO\n1234567 KS CHKN BRST 24.99\nTOTAL 24.99",
+            productRules = listOf(rule),
+        )
+        assertEquals("Chicken Breast", costco.items.single().productName)
+        assertEquals("Poultry", costco.items.single().category)
+    }
+
+    @Test
+    fun storeAliasWinsOverProductRule() {
+        val rule = ProductRule(normalizeKey("Chicken Breast"), "Chicken Breast", "Poultry")
+        val alias = ProductAlias(
+            storeKey = normalizeKey("Costco"),
+            rawKey = normalizeKey("KS CHKN BRST"),
+            productName = "Chicken Breast (Costco pack)",
+            category = Categories.MEAT,
+        )
+        val receipt = ReceiptParser.parse(
+            "COSTCO\n1234567 KS CHKN BRST 24.99\nTOTAL 24.99",
+            aliases = listOf(alias),
+            productRules = listOf(rule),
+        )
+        assertEquals("Chicken Breast (Costco pack)", receipt.items.single().productName)
+        assertEquals(Categories.MEAT, receipt.items.single().category)
+    }
+
+    @Test
     fun unknownItemsAreFlaggedForReview() {
         val receipt = ReceiptParser.parse("Some Store\nMYSTERY THING 9.99\nTOTAL 9.99")
         assertNotNull(receipt.items.singleOrNull())

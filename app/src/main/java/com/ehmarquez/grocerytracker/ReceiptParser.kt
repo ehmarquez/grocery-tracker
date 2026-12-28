@@ -48,6 +48,7 @@ object ReceiptParser {
         rawText: String,
         imagePaths: List<String> = emptyList(),
         aliases: List<ProductAlias> = emptyList(),
+        productRules: List<ProductRule> = emptyList(),
     ): Receipt {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val store = detectStore(lines)
@@ -135,7 +136,9 @@ object ReceiptParser {
                     }
                     pendingQty = null
                     pendingWeight = null
-                    items += applyAlias(item, store, aliases)
+                    // Global product rule first, then the store+raw-name
+                    // alias, so a store-specific correction wins.
+                    items += applyAlias(applyProductRule(item, productRules), store, aliases)
                 }
             }
         }
@@ -164,6 +167,16 @@ object ReceiptParser {
         return item.copy(
             productName = alias.productName,
             category = alias.category,
+            lowConfidence = false,
+        )
+    }
+
+    fun applyProductRule(item: LineItem, productRules: List<ProductRule>): LineItem {
+        val key = normalizeKey(item.productName)
+        val rule = productRules.firstOrNull { it.matchProductKey == key } ?: return item
+        return item.copy(
+            productName = rule.productName,
+            category = rule.category,
             lowConfidence = false,
         )
     }

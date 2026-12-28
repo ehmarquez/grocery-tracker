@@ -59,6 +59,42 @@ class DataMergeTest {
     }
 
     @Test
+    fun overrideRewritesExistingItemsWithSameProduct() {
+        val old = receipt("r1").copy(
+            items = listOf(
+                LineItem(rawName = "KS CHKN BRST", productName = "Chicken Breast", category = Categories.MEAT, lineTotalCents = 1000),
+                LineItem(rawName = "MILK", productName = "Milk", category = Categories.DAIRY, lineTotalCents = 500),
+            ),
+        )
+        val current = receipt("r2")
+        val override = ProductOverride(
+            originalProductName = "Chicken Breast",
+            productName = "Chicken Breast",
+            category = "Poultry",
+            applyToExisting = true,
+            applyToFuture = true,
+        )
+        val result = applyOverrideToExisting(listOf(old, current), override, excludeReceiptId = "r2")
+        assertEquals(1, result.updatedItems)
+        assertEquals("Poultry", result.receipts[0].items[0].category)
+        assertEquals(Categories.DAIRY, result.receipts[0].items[1].category)
+        // The receipt being saved is excluded.
+        assertEquals(Categories.OTHER, result.receipts[1].items[0].category)
+    }
+
+    @Test
+    fun productRulesMergeByMatchKeyKeepingExisting() {
+        val existing = listOf(ProductRule("CHICKEN BREAST", "Chicken Breast", "Poultry"))
+        val imported = listOf(
+            ProductRule("CHICKEN BREAST", "Chicken Breast", Categories.MEAT),
+            ProductRule("MILK", "Milk", Categories.DAIRY),
+        )
+        val result = mergeProductRules(existing, imported)
+        assertEquals(1, result.added)
+        assertEquals("Poultry", result.rules.first().category)
+    }
+
+    @Test
     fun categoriesUnionWithoutDefaultsOrDuplicates() {
         val result = mergeCategories(
             listOf("Pet Supplies"),

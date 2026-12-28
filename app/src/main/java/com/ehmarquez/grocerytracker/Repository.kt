@@ -23,6 +23,7 @@ class GroceryRepository(context: Context) {
         val receipts: List<Receipt> = emptyList(),
         val aliases: List<ProductAlias> = emptyList(),
         val customCategories: List<String> = emptyList(),
+        val productRules: List<ProductRule> = emptyList(),
     )
 
     fun load(): Data {
@@ -114,6 +115,15 @@ class GroceryRepository(context: Context) {
             }
         })
         root.put("customCategories", JSONArray(data.customCategories))
+        root.put("productRules", JSONArray().apply {
+            data.productRules.forEach {
+                put(JSONObject().apply {
+                    put("matchProductKey", it.matchProductKey)
+                    put("productName", it.productName)
+                    put("category", it.category)
+                })
+            }
+        })
         return root
     }
 
@@ -197,6 +207,16 @@ class GroceryRepository(context: Context) {
         val custom = mutableListOf<String>()
         val customJson = root.optJSONArray("customCategories") ?: JSONArray()
         for (i in 0 until customJson.length()) custom += customJson.getString(i)
-        return Data(receipts, aliases, custom)
+        val rules = mutableListOf<ProductRule>()
+        val rulesJson = root.optJSONArray("productRules") ?: JSONArray()
+        for (i in 0 until rulesJson.length()) {
+            val r = rulesJson.getJSONObject(i)
+            rules += ProductRule(
+                matchProductKey = r.optString("matchProductKey"),
+                productName = r.optString("productName"),
+                category = r.optString("category", Categories.OTHER),
+            )
+        }
+        return Data(receipts, aliases, custom, rules)
     }
 }

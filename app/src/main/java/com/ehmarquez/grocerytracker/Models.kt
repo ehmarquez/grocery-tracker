@@ -72,6 +72,26 @@ data class ProductAlias(
     val category: String,
 )
 
+/**
+ * A global correction keyed by normalized product name: any future item read
+ * in as [matchProductKey] (any store, any receipt wording) becomes
+ * [productName] in [category].
+ */
+data class ProductRule(
+    val matchProductKey: String,
+    val productName: String,
+    val category: String,
+)
+
+/** One manual override from the review screen, with its chosen scope. */
+data class ProductOverride(
+    val originalProductName: String,
+    val productName: String,
+    val category: String,
+    val applyToExisting: Boolean,
+    val applyToFuture: Boolean,
+)
+
 object Categories {
     const val MEAT = "Meat"
     const val PRODUCE = "Produce"

@@ -39,6 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -150,7 +151,9 @@ fun GroceryApp(repository: GroceryRepository) {
                     items = listOf(LineItem()),
                 )
             } else {
-                val parsed = ReceiptParser.parse(combined, files.map { it.absolutePath }, data.aliases)
+                val parsed = ReceiptParser.parse(
+                    combined, files.map { it.absolutePath }, data.aliases, data.productRules,
+                )
                 banner = if (parsed.items.isEmpty()) {
                     "Receipt text was read, but no priced items were detected. Add them below."
                 } else {
@@ -240,8 +243,8 @@ fun GroceryApp(repository: GroceryRepository) {
         }
     }
 
-    fun saveReceipt(receipt: Receipt) {
-        val receipts = if (data.receipts.any { it.id == receipt.id }) {
+    fun saveReceipt(receipt: Receipt, overrides: List<ProductOverride> = emptyList()) {
+        var receipts = if (data.receipts.any { it.id == receipt.id }) {
             data.receipts.map { if (it.id == receipt.id) receipt else it }
         } else {
             data.receipts + receipt
@@ -258,14 +261,57 @@ fun GroceryApp(repository: GroceryRepository) {
             )
             aliases = aliases.filterNot { it.storeKey == alias.storeKey && it.rawKey == alias.rawKey } + alias
         }
+        // Scoped overrides chosen in the review screen.
+        var rules = data.productRules
+        var updatedExisting = 0
+        for (override in overrides) {
+            if (override.applyToExisting) {
+                val result = applyOverrideToExisting(receipts, override, receipt.id)
+                receipts = result.receipts
+                updatedExisting += result.updatedItems
+                // Keep remembered corrections pointing at the new name/category.
+                val matchKeys = setOf(
+                    normalizeKey(override.originalProductName),
+                    normalizeKey(override.productName),
+                )
+                aliases = aliases.map { alias ->
+                    if (normalizeKey(alias.productName) in matchKeys) {
+                        alias.copy(productName = override.productName, category = override.category)
+                    } else alias
+                }
+            }
+            if (override.applyToFuture) {
+                // Match future items read in under either the old or the new
+                // product name, from any store or receipt wording.
+                val matchKeys = setOf(
+                    normalizeKey(override.originalProductName),
+                    normalizeKey(override.productName),
+                ).filter { it.isNotBlank() }
+                rules = rules.filterNot { it.matchProductKey in matchKeys } +
+                    matchKeys.map { key ->
+                        ProductRule(key, override.productName, override.category)
+                    }
+            }
+        }
         val custom = (data.customCategories + receipt.items.map { it.category })
             .filter { it.isNotBlank() && it !in Categories.defaults }
             .distinct()
-        persist(data.copy(receipts = receipts, aliases = aliases, customCategories = custom))
+        persist(
+            data.copy(
+                receipts = receipts,
+                aliases = aliases,
+                customCategories = custom,
+                productRules = rules,
+            )
+        )
         draft = null
         selectedReceiptId = receipt.id
         tab = Tab.Receipts
-        banner = "Receipt saved."
+        banner = if (updatedExisting > 0) {
+            "Receipt saved. Override also applied to $updatedExisting existing item(s)."
+        } else {
+            "Receipt saved."
+        }
     }
 
     val currentDraft = draft
@@ -280,7 +326,7 @@ fun GroceryApp(repository: GroceryRepository) {
                     .filter { it.isNotBlank() }.distinct().sorted(),
                 banner = banner,
                 onCancel = { draft = null; banner = null },
-                onSave = { saveReceipt(it) },
+                onSave = { receipt, overrides -> saveReceipt(receipt, overrides) },
             )
         }
         return
@@ -290,6 +336,7 @@ fun GroceryApp(repository: GroceryRepository) {
         val receiptMerge = mergeReceipts(data.receipts, imported.receipts)
         val aliasMerge = mergeAliases(data.aliases, imported.aliases)
         val categoryMerge = mergeCategories(data.customCategories, imported.customCategories)
+        val ruleMerge = mergeProductRules(data.productRules, imported.productRules)
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("Import backup?") },
@@ -298,7 +345,8 @@ fun GroceryApp(repository: GroceryRepository) {
                     "This backup has ${imported.receipts.size} receipt(s). " +
                         "${receiptMerge.added} are new and will be added; " +
                         "${receiptMerge.skipped} are already on this device and will be kept as they are. " +
-                        "${aliasMerge.added} remembered name correction(s) and " +
+                        "${aliasMerge.added} remembered name correction(s), " +
+                        "${ruleMerge.added} product rule(s), and " +
                         "${categoryMerge.added} custom category(ies) will be added. " +
                         "Receipt photos are not part of the backup, so imported receipts will not have photos."
                 )
@@ -310,6 +358,7 @@ fun GroceryApp(repository: GroceryRepository) {
                             receipts = receiptMerge.receipts,
                             aliases = aliasMerge.aliases,
                             customCategories = categoryMerge.categories,
+                            productRules = ruleMerge.rules,
                         )
                     )
                     pendingImport = null
@@ -546,9 +595,12 @@ private class ItemDraft(
     lineTotal: String,
     val lowConfidence: Boolean,
 ) {
+    val originalProductName: String = productName
     var rawName by mutableStateOf(rawName)
     var productName by mutableStateOf(productName)
     var category by mutableStateOf(category)
+    var applyToExisting by mutableStateOf(false)
+    var applyToFuture by mutableStateOf(false)
     var quantity by mutableStateOf(quantity)
     var unit by mutableStateOf(unit)
     var lineTotal by mutableStateOf(lineTotal)
@@ -564,7 +616,7 @@ fun ReceiptReviewScreen(
     knownProducts: List<String>,
     banner: String?,
     onCancel: () -> Unit,
-    onSave: (Receipt) -> Unit,
+    onSave: (Receipt, List<ProductOverride>) -> Unit,
 ) {
     var store by remember { mutableStateOf(draft.store) }
     var dateText by remember { mutableStateOf(draft.date.toString()) }
@@ -762,6 +814,26 @@ fun ReceiptReviewScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = item.applyToExisting,
+                                    onCheckedChange = { item.applyToExisting = it },
+                                )
+                                Text(
+                                    "Apply product/category to all existing items with this product",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = item.applyToFuture,
+                                    onCheckedChange = { item.applyToFuture = it },
+                                )
+                                Text(
+                                    "Remember for all future items read in as this product (any store)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                     }
                 }
@@ -801,14 +873,14 @@ fun ReceiptReviewScreen(
                 Button(
                     onClick = {
                         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
-                        val parsedItems = items.mapNotNull { item ->
+                        val parsedPairs = items.mapNotNull { item ->
                             val line = parseMoneyToCents(item.lineTotal) ?: return@mapNotNull null
                             val raw = item.rawName.trim()
                             val product = item.productName.trim().ifBlank {
                                 if (raw.isBlank()) return@mapNotNull null
                                 ReceiptParser.canonicalProductName(raw)
                             }
-                            LineItem(
+                            val lineItem = LineItem(
                                 id = item.id,
                                 rawName = raw.ifBlank { product },
                                 productName = product,
@@ -819,7 +891,19 @@ fun ReceiptReviewScreen(
                                 lineTotalCents = line,
                                 lowConfidence = false,
                             )
+                            val override = if (item.applyToExisting || item.applyToFuture) {
+                                ProductOverride(
+                                    originalProductName = item.originalProductName,
+                                    productName = product,
+                                    category = lineItem.category,
+                                    applyToExisting = item.applyToExisting,
+                                    applyToFuture = item.applyToFuture,
+                                )
+                            } else null
+                            lineItem to override
                         }
+                        val parsedItems = parsedPairs.map { it.first }
+                        val overrides = parsedPairs.mapNotNull { it.second }
                         when {
                             date == null -> error = "Enter the date as yyyy-mm-dd."
                             parsedItems.isEmpty() -> error = "Add at least one item with a name and a line total."
@@ -831,7 +915,8 @@ fun ReceiptReviewScreen(
                                     taxCents = parseMoneyToCents(taxText),
                                     totalCents = total ?: (parsedItems.sumOf { it.lineTotalCents } + tax),
                                     items = parsedItems,
-                                )
+                                ),
+                                overrides,
                             )
                         }
                     },

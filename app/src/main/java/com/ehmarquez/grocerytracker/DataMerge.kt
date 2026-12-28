@@ -66,6 +66,63 @@ fun mergeAliases(existing: List<ProductAlias>, imported: List<ProductAlias>): Al
     return AliasMergeResult(merged, added)
 }
 
+data class ProductRuleMergeResult(
+    val rules: List<ProductRule>,
+    val added: Int,
+)
+
+fun mergeProductRules(existing: List<ProductRule>, imported: List<ProductRule>): ProductRuleMergeResult {
+    val knownKeys = existing.map { it.matchProductKey }.toMutableSet()
+    val merged = existing.toMutableList()
+    var added = 0
+    for (rule in imported) {
+        if (rule.matchProductKey.isBlank() || rule.productName.isBlank()) continue
+        if (rule.matchProductKey in knownKeys) continue
+        knownKeys += rule.matchProductKey
+        merged += rule
+        added++
+    }
+    return ProductRuleMergeResult(merged, added)
+}
+
+data class ExistingOverrideResult(
+    val receipts: List<Receipt>,
+    val updatedItems: Int,
+)
+
+/**
+ * Rewrite already-saved items that are the same product as an override —
+ * matching either the product name before the override or the new one — to
+ * the override's product name and category. The receipt being saved
+ * ([excludeReceiptId]) is left alone; it already carries the edit.
+ */
+fun applyOverrideToExisting(
+    receipts: List<Receipt>,
+    override: ProductOverride,
+    excludeReceiptId: String,
+): ExistingOverrideResult {
+    val matchKeys = setOf(
+        normalizeKey(override.originalProductName),
+        normalizeKey(override.productName),
+    ).filter { it.isNotBlank() }.toSet()
+    if (matchKeys.isEmpty()) return ExistingOverrideResult(receipts, 0)
+    var updated = 0
+    val result = receipts.map { receipt ->
+        if (receipt.id == excludeReceiptId) return@map receipt
+        receipt.copy(
+            items = receipt.items.map { item ->
+                if (normalizeKey(item.productName) in matchKeys &&
+                    (item.productName != override.productName || item.category != override.category)
+                ) {
+                    updated++
+                    item.copy(productName = override.productName, category = override.category)
+                } else item
+            },
+        )
+    }
+    return ExistingOverrideResult(result, updated)
+}
+
 fun mergeCategories(existing: List<String>, imported: List<String>): CategoryMergeResult {
     val merged = existing.toMutableList()
     var added = 0
