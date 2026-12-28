@@ -275,7 +275,7 @@ object ReceiptParser {
         return when {
             has("FROZEN", "ICE CREAM", "FRZ ") -> Categories.FROZEN
             has(
-                "CHICKEN", "CHKN", "BEEF", "PORK", "TURKEY", "SALMON", "SHRIMP",
+                "CHICKEN", "CHKN", " CHK ", "BEEF", "PORK", "TURKEY", "SALMON", "SHRIMP",
                 "FISH", "BACON", "SAUSAGE", "HAM", "STEAK", "GROUND", "GRND",
                 "LAMB", "TUNA", "SEAFOOD", "WINGS", "RIBS", "MEAT",
             ) -> Categories.MEAT

@@ -100,6 +100,13 @@ class ReceiptParserTest {
     }
 
     @Test
+    fun chkAbbreviationIsChickenInMeatCategory() {
+        assertEquals("Chicken Thigh", ReceiptParser.canonicalProductName("CHK THIGH"))
+        assertEquals(Categories.MEAT, ReceiptParser.inferCategory("CHK THIGH"))
+        assertEquals(Categories.MEAT, ReceiptParser.inferCategory("CHKN THIGH"))
+    }
+
+    @Test
     fun unknownItemsAreFlaggedForReview() {
         val receipt = ReceiptParser.parse("Some Store\nMYSTERY THING 9.99\nTOTAL 9.99")
         assertNotNull(receipt.items.singleOrNull())
