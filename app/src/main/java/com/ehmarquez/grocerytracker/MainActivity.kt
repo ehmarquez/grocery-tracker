@@ -1,0 +1,857 @@
+package com.ehmarquez.grocerytracker
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ShoppingBasket
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val repository = GroceryRepository(this)
+        setContent {
+            GroceryTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    GroceryApp(repository)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroceryTheme(content: @Composable () -> Unit) {
+    val green = Color(0xFF2E7D32)
+    val scheme = if (isSystemInDarkTheme()) {
+        darkColorScheme(primary = Color(0xFF81C784), secondary = Color(0xFFA5D6A7))
+    } else {
+        lightColorScheme(primary = green, secondary = Color(0xFF558B2F))
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+enum class Tab(val label: String) {
+    Dashboard("Dashboard"), Receipts("Receipts"), Items("Items"), Add("Add")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GroceryApp(repository: GroceryRepository) {
+    val context = LocalContext.current
+    var data by remember { mutableStateOf(repository.load()) }
+    var tab by remember { mutableStateOf(Tab.Dashboard) }
+    var draft by remember { mutableStateOf<Receipt?>(null) }
+    var draftIsNew by remember { mutableStateOf(true) }
+    var selectedReceiptId by remember { mutableStateOf<String?>(null) }
+    var selectedProduct by remember { mutableStateOf<String?>(null) }
+    var busyMessage by remember { mutableStateOf<String?>(null) }
+    var banner by remember { mutableStateOf<String?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+
+    fun persist(newData: GroceryRepository.Data) {
+        data = newData
+        repository.save(newData)
+    }
+
+    fun startOcr(files: List<File>) {
+        if (files.isEmpty()) return
+        busyMessage = "Reading receipt…"
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val texts = mutableListOf<String>()
+
+        fun finish(error: String?) {
+            recognizer.close()
+            busyMessage = null
+            val combined = texts.joinToString("\n")
+            draftIsNew = true
+            draft = if (combined.isBlank()) {
+                banner = error ?: "No text could be read. Enter the items manually; the photo is attached."
+                Receipt(
+                    imagePaths = files.map { it.absolutePath },
+                    rawOcrText = combined,
+                    source = Receipt.SOURCE_OCR,
+                    items = listOf(LineItem()),
+                )
+            } else {
+                val parsed = ReceiptParser.parse(combined, files.map { it.absolutePath }, data.aliases)
+                banner = if (parsed.items.isEmpty()) {
+                    "Receipt text was read, but no priced items were detected. Add them below."
+                } else {
+                    "Review the scanned items before saving. Highlighted rows need a check."
+                }
+                if (parsed.items.isEmpty()) parsed.copy(items = listOf(LineItem())) else parsed
+            }
+        }
+
+        fun process(index: Int) {
+            if (index >= files.size) {
+                finish(null)
+                return
+            }
+            val image = runCatching {
+                InputImage.fromFilePath(context, Uri.fromFile(files[index]))
+            }.getOrElse {
+                finish("That image could not be opened for OCR.")
+                return
+            }
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    texts += result.text
+                    process(index + 1)
+                }
+                .addOnFailureListener { e ->
+                    finish("OCR failed: ${e.message ?: "unknown error"}")
+                }
+        }
+        process(0)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null && file.exists() && file.length() > 0) {
+            startOcr(listOf(file))
+        } else {
+            file?.delete()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busyMessage = "Importing receipt images…"
+        val files = uris.mapNotNull { uri ->
+            runCatching {
+                val out = File(repository.receiptsDir, "receipt_${System.currentTimeMillis()}_${(0..99999).random()}.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    out.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@runCatching null
+                out
+            }.getOrNull()
+        }
+        busyMessage = null
+        if (files.isEmpty()) banner = "Those images could not be imported." else startOcr(files)
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val content = pendingExport
+        pendingExport = null
+        if (uri != null && content != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+                banner = "Export saved."
+            }.onFailure { banner = "Export failed: ${it.message}" }
+        }
+    }
+
+    fun saveReceipt(receipt: Receipt) {
+        val receipts = if (data.receipts.any { it.id == receipt.id }) {
+            data.receipts.map { if (it.id == receipt.id) receipt else it }
+        } else {
+            data.receipts + receipt
+        }
+        // Learn corrections: raw receipt name -> chosen product/category.
+        var aliases = data.aliases
+        for (item in receipt.items) {
+            if (item.rawName.isBlank() || item.productName.isBlank()) continue
+            val alias = ProductAlias(
+                storeKey = normalizeKey(receipt.store),
+                rawKey = normalizeKey(item.rawName),
+                productName = item.productName,
+                category = item.category,
+            )
+            aliases = aliases.filterNot { it.storeKey == alias.storeKey && it.rawKey == alias.rawKey } + alias
+        }
+        val custom = (data.customCategories + receipt.items.map { it.category })
+            .filter { it.isNotBlank() && it !in Categories.defaults }
+            .distinct()
+        persist(data.copy(receipts = receipts, aliases = aliases, customCategories = custom))
+        draft = null
+        selectedReceiptId = receipt.id
+        tab = Tab.Receipts
+        banner = "Receipt saved."
+    }
+
+    val currentDraft = draft
+    if (currentDraft != null) {
+        key(currentDraft.id, currentDraft.createdAtMillis, draftIsNew) {
+            ReceiptReviewScreen(
+                draft = currentDraft,
+                isNew = draftIsNew,
+                categories = (Categories.defaults + data.customCategories).distinct(),
+                knownStores = data.receipts.map { it.store }.filter { it.isNotBlank() }.distinct().sorted(),
+                knownProducts = data.receipts.flatMap { it.items }.map { it.productName }
+                    .filter { it.isNotBlank() }.distinct().sorted(),
+                banner = banner,
+                onCancel = { draft = null; banner = null },
+                onSave = { saveReceipt(it) },
+            )
+        }
+        return
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { item ->
+                    NavigationBarItem(
+                        selected = tab == item,
+                        onClick = {
+                            tab = item
+                            if (item != Tab.Receipts) selectedReceiptId = null
+                            if (item != Tab.Items) selectedProduct = null
+                        },
+                        icon = {
+                            Icon(
+                                when (item) {
+                                    Tab.Dashboard -> Icons.Filled.Dashboard
+                                    Tab.Receipts -> Icons.Filled.ReceiptLong
+                                    Tab.Items -> Icons.Filled.ShoppingBasket
+                                    Tab.Add -> Icons.Filled.CameraAlt
+                                },
+                                contentDescription = item.label,
+                            )
+                        },
+                        label = { Text(item.label) },
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Grocery Tracker", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Receipt prices, by item and store", style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(onClick = {
+                    pendingExport = repository.exportCsv(data)
+                    exportLauncher.launch("grocery-tracker.csv")
+                }) {
+                    Icon(Icons.Filled.FileDownload, contentDescription = "Export CSV")
+                }
+            }
+
+            banner?.let { message ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { banner = null }) { Text("Dismiss") }
+                    }
+                }
+            }
+
+            if (busyMessage != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.size(12.dp))
+                    Text(busyMessage!!)
+                }
+            } else {
+                when (tab) {
+                    Tab.Dashboard -> DashboardScreen(
+                        data = data,
+                        onOpenReceipt = { selectedReceiptId = it; tab = Tab.Receipts },
+                        onAdd = { tab = Tab.Add },
+                    )
+                    Tab.Receipts -> {
+                        val selected = data.receipts.firstOrNull { it.id == selectedReceiptId }
+                        if (selected != null) {
+                            ReceiptDetailScreen(
+                                receipt = selected,
+                                onBack = { selectedReceiptId = null },
+                                onEdit = { draftIsNew = false; draft = selected; banner = null },
+                                onDelete = {
+                                    selected.imagePaths.forEach { runCatching { File(it).delete() } }
+                                    persist(data.copy(receipts = data.receipts.filterNot { it.id == selected.id }))
+                                    selectedReceiptId = null
+                                    banner = "Receipt deleted."
+                                },
+                                onOpenProduct = { selectedProduct = it; tab = Tab.Items },
+                            )
+                        } else {
+                            ReceiptsScreen(
+                                data = data,
+                                onOpenReceipt = { selectedReceiptId = it },
+                                onAdd = { tab = Tab.Add },
+                            )
+                        }
+                    }
+                    Tab.Items -> {
+                        val product = selectedProduct
+                        if (product != null) {
+                            ProductDetailScreen(
+                                data = data,
+                                productName = product,
+                                onBack = { selectedProduct = null },
+                                onOpenReceipt = { selectedReceiptId = it; tab = Tab.Receipts },
+                            )
+                        } else {
+                            ItemsScreen(data = data, onOpenProduct = { selectedProduct = it })
+                        }
+                    }
+                    Tab.Add -> AddScreen(
+                        onScan = {
+                            val file = File(repository.receiptsDir, "receipt_${System.currentTimeMillis()}.jpg")
+                            pendingCameraFile = file
+                            val uri = FileProvider.getUriForFile(
+                                context, "${context.packageName}.fileprovider", file
+                            )
+                            cameraLauncher.launch(uri)
+                        },
+                        onImport = { importLauncher.launch(arrayOf("image/*")) },
+                        onManualReceipt = {
+                            draftIsNew = true
+                            banner = null
+                            draft = Receipt(items = listOf(LineItem(), LineItem(), LineItem()))
+                        },
+                        onQuickItem = {
+                            draftIsNew = true
+                            banner = null
+                            draft = Receipt(items = listOf(LineItem()))
+                        },
+                        onExportJson = {
+                            pendingExport = repository.exportJson(data)
+                            exportLauncher.launch("grocery-tracker-backup.json")
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddScreen(
+    onScan: () -> Unit,
+    onImport: () -> Unit,
+    onManualReceipt: () -> Unit,
+    onQuickItem: () -> Unit,
+    onExportJson: () -> Unit,
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Add a receipt", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                "OCR runs on this phone. You review and correct every scanned item before it is saved, " +
+                    "and corrections are remembered for the next receipt from that store.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        item { AddOption("Scan receipt photo", "Use the camera for one receipt page.", Icons.Filled.CameraAlt, onScan) }
+        item { AddOption("Import receipt images", "Pick one or more photos — useful for long Costco receipts.", Icons.Filled.PhotoLibrary, onImport) }
+        item { AddOption("Manual receipt", "Type the store, date, and each item yourself.", Icons.Filled.EditNote, onManualReceipt) }
+        item { AddOption("Quick single item", "Record one purchase, such as chicken at Walmart.", Icons.Filled.Add, onQuickItem) }
+        item {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onExportJson, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.FileDownload, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Export JSON backup")
+            }
+            Text(
+                "Data is stored only on this phone. Export CSV from the top bar, or a JSON backup here.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddOption(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(32.dp))
+            Spacer(Modifier.size(16.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+private class ItemDraft(
+    val id: String,
+    rawName: String,
+    productName: String,
+    category: String,
+    quantity: String,
+    unit: String,
+    lineTotal: String,
+    val lowConfidence: Boolean,
+) {
+    var rawName by mutableStateOf(rawName)
+    var productName by mutableStateOf(productName)
+    var category by mutableStateOf(category)
+    var quantity by mutableStateOf(quantity)
+    var unit by mutableStateOf(unit)
+    var lineTotal by mutableStateOf(lineTotal)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReceiptReviewScreen(
+    draft: Receipt,
+    isNew: Boolean,
+    categories: List<String>,
+    knownStores: List<String>,
+    knownProducts: List<String>,
+    banner: String?,
+    onCancel: () -> Unit,
+    onSave: (Receipt) -> Unit,
+) {
+    var store by remember { mutableStateOf(draft.store) }
+    var dateText by remember { mutableStateOf(draft.date.toString()) }
+    var subtotalText by remember { mutableStateOf(centsToInput(draft.subtotalCents)) }
+    var taxText by remember { mutableStateOf(centsToInput(draft.taxCents)) }
+    var totalText by remember { mutableStateOf(centsToInput(draft.totalCents)) }
+    var showRaw by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val items = remember {
+        mutableStateListOf<ItemDraft>().apply {
+            draft.items.forEach { item ->
+                add(
+                    ItemDraft(
+                        id = item.id,
+                        rawName = item.rawName,
+                        productName = item.productName,
+                        category = item.category,
+                        quantity = if (item.quantity == item.quantity.toLong().toDouble()) {
+                            item.quantity.toLong().toString()
+                        } else item.quantity.toString(),
+                        unit = item.unit,
+                        lineTotal = centsToInput(item.lineTotalCents),
+                        lowConfidence = item.lowConfidence,
+                    )
+                )
+            }
+            if (isEmpty()) add(ItemDraft(java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER, "1", "each", "", false))
+        }
+    }
+    val itemsTotal = items.sumOf { parseMoneyToCents(it.lineTotal) ?: 0L }
+    val tax = parseMoneyToCents(taxText) ?: 0L
+    val total = parseMoneyToCents(totalText)
+    val diff = total?.let { it - (itemsTotal + tax) }
+
+    Scaffold { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                    IconButton(onClick = onCancel) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        if (isNew) "Review receipt" else "Edit receipt",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                banner?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            if (draft.imagePaths.isNotEmpty()) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        draft.imagePaths.forEach { path -> ReceiptThumbnail(path, Modifier.size(96.dp)) }
+                    }
+                }
+            }
+
+            item {
+                SuggestionField("Store", store, knownStores) { store = it }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dateText,
+                        onValueChange = { dateText = it },
+                        label = { Text("Date (yyyy-mm-dd)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = totalText,
+                        onValueChange = { totalText = it },
+                        label = { Text("Receipt total $") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = subtotalText,
+                        onValueChange = { subtotalText = it },
+                        label = { Text("Subtotal $") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    OutlinedTextField(
+                        value = taxText,
+                        onValueChange = { taxText = it },
+                        label = { Text("Tax $") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (diff == null || diff == 0L) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else MaterialTheme.colorScheme.errorContainer
+                    ),
+                ) {
+                    Text(
+                        when {
+                            total == null -> "Items total ${formatMoney(itemsTotal)} + tax ${formatMoney(tax)}. Add the receipt total to check the scan."
+                            diff == 0L -> "Reconciled: items ${formatMoney(itemsTotal)} + tax ${formatMoney(tax)} = ${formatMoney(total)}."
+                            else -> "Does not reconcile: items + tax is ${formatMoney(itemsTotal + tax)}, receipt total is ${formatMoney(total)} (difference ${formatMoney(diff!!)}). Check for a missed or misread line."
+                        },
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            item {
+                Text("Items", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Product is the normalized name used for price history — e.g. raw “KS CHKN BRST” becomes “Chicken Breast”. " +
+                        "Quantity + unit make $/kg comparisons honest.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                run {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = if (item.lowConfidence) {
+                            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                        } else CardDefaults.cardColors(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Item ${index + 1}" + if (item.lowConfidence) " · check this row" else "",
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { items.removeAt(index) }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove item")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = item.rawName,
+                                onValueChange = { item.rawName = it },
+                                label = { Text("Receipt name") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+                            SuggestionField("Product (for price history)", item.productName, knownProducts) {
+                                item.productName = it
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(modifier = Modifier.weight(1.2f)) {
+                                    DropdownField("Category", item.category, categories) {
+                                        item.category = it
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = item.quantity,
+                                    onValueChange = { item.quantity = it },
+                                    label = { Text("Qty") },
+                                    modifier = Modifier.weight(0.7f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                Box(modifier = Modifier.weight(0.8f)) {
+                                    DropdownField("Unit", item.unit, listOf("each", "kg", "lb", "L")) {
+                                        item.unit = it
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = item.lineTotal,
+                                onValueChange = { item.lineTotal = it },
+                                label = { Text("Line total $ (negative for coupons)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            )
+                            val qty = item.quantity.toDoubleOrNull()
+                            val line = parseMoneyToCents(item.lineTotal)
+                            if (qty != null && qty > 0 && line != null) {
+                                Text(
+                                    "Unit price: ${formatMoney(Math.round(line / qty))} / ${item.unit}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = {
+                        items.add(
+                            ItemDraft(
+                                java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER,
+                                "1", "each", "", false,
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Add item")
+                }
+            }
+
+            if (draft.rawOcrText.isNotBlank()) {
+                item {
+                    TextButton(onClick = { showRaw = !showRaw }) {
+                        Text(if (showRaw) "Hide raw OCR text" else "Show raw OCR text")
+                    }
+                    if (showRaw) {
+                        Text(draft.rawOcrText, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
+                        val parsedItems = items.mapNotNull { item ->
+                            val line = parseMoneyToCents(item.lineTotal) ?: return@mapNotNull null
+                            val raw = item.rawName.trim()
+                            val product = item.productName.trim().ifBlank {
+                                if (raw.isBlank()) return@mapNotNull null
+                                ReceiptParser.canonicalProductName(raw)
+                            }
+                            LineItem(
+                                id = item.id,
+                                rawName = raw.ifBlank { product },
+                                productName = product,
+                                category = item.category.ifBlank { Categories.OTHER },
+                                quantity = item.quantity.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
+                                unit = item.unit,
+                                unitPriceCents = null,
+                                lineTotalCents = line,
+                                lowConfidence = false,
+                            )
+                        }
+                        when {
+                            date == null -> error = "Enter the date as yyyy-mm-dd."
+                            parsedItems.isEmpty() -> error = "Add at least one item with a name and a line total."
+                            else -> onSave(
+                                draft.copy(
+                                    store = store.trim().ifBlank { "Unknown store" },
+                                    date = date,
+                                    subtotalCents = parseMoneyToCents(subtotalText),
+                                    taxCents = parseMoneyToCents(taxText),
+                                    totalCents = total ?: (parsedItems.sumOf { it.lineTotalCents } + tax),
+                                    items = parsedItems,
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Save receipt")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SuggestionField(
+    label: String,
+    value: String,
+    suggestions: List<String>,
+    onValueChange: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val matches = suggestions.filter {
+        it.contains(value, ignoreCase = true) && !it.equals(value, ignoreCase = true)
+    }.take(6)
+    Box {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onValueChange(it); expanded = true },
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        DropdownMenu(expanded = expanded && matches.isNotEmpty(), onDismissRequest = { expanded = false }) {
+            matches.forEach { suggestion ->
+                DropdownMenuItem(
+                    text = { Text(suggestion) },
+                    onClick = { onValueChange(suggestion); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DropdownField(
+    label: String,
+    value: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$label: $value", maxLines = 1)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = { onSelect(option); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ReceiptThumbnail(path: String, modifier: Modifier = Modifier) {
+    val bitmap = remember(path) {
+        runCatching {
+            val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+            BitmapFactory.decodeFile(path, options)
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Receipt photo",
+            modifier = modifier,
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.ReceiptLong, contentDescription = "Receipt photo unavailable")
+        }
+    }
+}

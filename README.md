@@ -1,0 +1,89 @@
+# Grocery Tracker
+
+An Android-only, local-first grocery price tracker. Credit-card statements show
+the total at Costco or Walmart; this app keeps the item-level breakdown, so you
+can answer "what did chicken cost per kg the last few times, and where was it
+cheapest?"
+
+Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
+
+## What it does
+
+- **Scan or import receipt photos.** On-device ML Kit OCR reads one or more
+  images (multi-photo import handles long Costco receipts). Nothing leaves
+  the phone.
+- **Review before saving.** OCR is a draft, never a silent save. The review
+  screen shows every parsed item, highlights low-confidence rows, and checks
+  that items + tax reconcile with the printed receipt total.
+- **Manual entry** for a whole receipt or a single quick item.
+- **Canonical products.** Raw receipt names (`KS CHKN BRST`) map to a
+  normalized product (`Chicken Breast`). Corrections are remembered per
+  store, so the next receipt from that store applies them automatically.
+- **Honest unit prices.** Quantity + unit (each/kg/lb/L) are stored with every
+  line, so price history compares $/kg, not just pack totals.
+- **Categories and stores on every item** — Meat, Produce, Dairy & Eggs,
+  Bakery, Pantry, Frozen, Beverages, Snacks, Household, Personal Care, Other,
+  plus any custom category you save. Lists filter by store/category and sort
+  by date, total, spend, latest unit price, or price change.
+- **Dashboard home page** with Week / Month / Year / All filters: total spent,
+  trips, average trip, change vs. the previous period, a spending-over-time
+  bar chart, category and store breakdowns, top products, recent price
+  increases, and recent receipts.
+- **Product price history**: search "chicken" for every purchase, latest /
+  lowest / average unit price, best store so far, and a unit-price chart.
+- **Export** CSV (one row per item) or a JSON backup. Data lives only on the
+  phone, in the app's private storage, with receipt photos copied alongside.
+
+## Design decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Platform | Android-only native Kotlin | The primary user is on Android; best camera/OCR access, simplest maintenance, APK distribution via GitHub. iOS would be a second app (or a Flutter rewrite) and only makes sense with a real second user — and shared household data would need a sync backend either way. |
+| OCR | ML Kit Text Recognition, on-device | Free, offline, private. Cloud document OCR parses better but costs per page, sends receipt images off-device, and needs a backend to hold the API key safely. |
+| Parsing | Store-aware rules (Costco/Walmart) + generic fallback | Leading item numbers, coupon lines, weight detail lines (`1.440 kg @ 13.00/kg`), quantity lines (`2 @ 3.99`), and tax-code letters are handled explicitly; anything uncertain is flagged for review instead of guessed. |
+| Money | Integer cents everywhere | No floating-point drift in totals or reconciliation. |
+| Storage | Single JSON document + copied receipt images | Plain, inspectable, and the export format is the storage format. A later move to Room/SQLite can import it without loss. |
+| Tax | Kept separate from item totals | Category/product totals stay pre-tax and comparable; the dashboard shows tax separately. |
+
+## Project layout
+
+```
+app/src/main/java/com/ehmarquez/grocerytracker/
+  MainActivity.kt    App shell, Add screen, OCR flow, receipt review/edit
+  Screens.kt         Dashboard, receipts, items, product detail, charts
+  ReceiptParser.kt   OCR text -> draft receipt (pure Kotlin, unit-tested)
+  Models.kt          Receipt / LineItem / categories / money helpers
+  Repository.kt      Local JSON persistence, CSV/JSON export
+app/src/test/...     Parser tests (Costco, Walmart weight lines, aliases)
+```
+
+## Building
+
+GitHub Actions (`.github/workflows/build.yml`) runs the unit tests and builds
+a debug APK on every push to `main`; download the `app-debug` artifact from
+the run. Locally, open the project in Android Studio or run
+`gradle assembleDebug` with JDK 17.
+
+### Consistent debug signing (optional)
+
+Each CI run otherwise signs with a throwaway debug key, so a new APK may not
+install over the previous one. To make builds update in place, generate a
+keystore once, then add these repository secrets (never commit the keystore
+or passwords):
+
+- `DEBUG_KEYSTORE_BASE64` — `base64 -w0 debug.keystore`
+- `DEBUG_KEYSTORE_PASSWORD`
+- `DEBUG_KEY_ALIAS`
+- `DEBUG_KEY_PASSWORD`
+
+The workflow restores the keystore only when the secret exists; forks and
+pull requests do not receive repository secrets. The first build signed with
+the new key needs one uninstall of the old version.
+
+## Roadmap ideas
+
+- Document-scanner capture (edge detection / dewarp) for better OCR.
+- Duplicate-receipt detection (same store/date/total).
+- Shopping list with last-known prices and estimated total.
+- Price alerts when a staple jumps.
+- Optional household sync (would need a backend + accounts).

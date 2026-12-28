@@ -1,0 +1,109 @@
+package com.ehmarquez.grocerytracker
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class ReceiptParserTest {
+
+    @Test
+    fun parsesCostcoReceiptWithSkuNumbersAndCoupon() {
+        val receipt = ReceiptParser.parse(
+            """
+            COSTCO WHOLESALE
+            Windsor
+            12/20/2026
+            1234567 KS CHKN BRST 24.99
+            7654321 ORGANIC BANANAS 6.99
+            1112223 PAPER TOWEL 19.99
+            INSTANT SAVINGS -5.00
+            SUBTOTAL 46.97
+            HST 2.60
+            TOTAL 49.57
+            VISA 49.57
+            """.trimIndent()
+        )
+
+        assertEquals("Costco", receipt.store)
+        assertEquals(LocalDate.of(2026, 12, 20), receipt.date)
+        assertEquals(4957L, receipt.totalCents)
+        assertEquals(260L, receipt.taxCents)
+        assertEquals(4, receipt.items.size)
+
+        val chicken = receipt.items.first { it.productName.contains("Chicken") }
+        assertEquals("KS CHKN BRST", chicken.rawName)
+        assertEquals("Chicken Breast", chicken.productName)
+        assertEquals(Categories.MEAT, chicken.category)
+        assertEquals(2499L, chicken.lineTotalCents)
+
+        val discount = receipt.items.first { it.productName == "Discount" }
+        assertEquals(-500L, discount.lineTotalCents)
+        assertEquals(0L, receipt.reconciliationDiffCents)
+    }
+
+    @Test
+    fun parsesWalmartWeightDetailForUnitPrice() {
+        val receipt = ReceiptParser.parse(
+            """
+            Walmart
+            2026-12-21
+            CHICKEN BREAST 18.72
+            1.440 kg @ 13.00/kg
+            WHOLE MILK 4L 6.48
+            SUBTOTAL 25.20
+            TAX 0.00
+            TOTAL 25.20
+            """.trimIndent()
+        )
+
+        assertEquals("Walmart", receipt.store)
+        val chicken = receipt.items.first { it.productName.contains("Chicken") }
+        assertEquals(1.44, chicken.quantity, 0.001)
+        assertEquals("kg", chicken.unit)
+        assertEquals(1300L, chicken.normalizedUnitPriceCents)
+        assertEquals(Categories.DAIRY, receipt.items[1].category)
+    }
+
+    @Test
+    fun parsesQuantityDetail() {
+        val receipt = ReceiptParser.parse(
+            """
+            Metro
+            12/22/2026
+            2 @ 3.99
+            GREEK YOGURT 7.98
+            TOTAL 7.98
+            """.trimIndent()
+        )
+        val yogurt = receipt.items.single()
+        assertEquals(2.0, yogurt.quantity, 0.001)
+        assertEquals(399L, yogurt.normalizedUnitPriceCents)
+        assertEquals(Categories.DAIRY, yogurt.category)
+    }
+
+    @Test
+    fun rememberedAliasOverridesCanonicalNameAndCategory() {
+        val alias = ProductAlias(
+            storeKey = normalizeKey("Costco"),
+            rawKey = normalizeKey("KS CHKN BRST"),
+            productName = "Chicken Breast (Costco pack)",
+            category = Categories.MEAT,
+        )
+        val receipt = ReceiptParser.parse(
+            "COSTCO\n1234567 KS CHKN BRST 24.99\nTOTAL 24.99",
+            aliases = listOf(alias),
+        )
+        assertEquals("Chicken Breast (Costco pack)", receipt.items.single().productName)
+        assertTrue(!receipt.items.single().lowConfidence)
+    }
+
+    @Test
+    fun unknownItemsAreFlaggedForReview() {
+        val receipt = ReceiptParser.parse("Some Store\nMYSTERY THING 9.99\nTOTAL 9.99")
+        assertNotNull(receipt.items.singleOrNull())
+        assertTrue(receipt.items.single().lowConfidence)
+        assertEquals(Categories.OTHER, receipt.items.single().category)
+    }
+}

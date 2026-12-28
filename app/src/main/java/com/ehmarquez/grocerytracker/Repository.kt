@@ -1,0 +1,177 @@
+package com.ehmarquez.grocerytracker
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+
+/**
+ * Local-first storage: one JSON document in the app's private files dir.
+ * No account, no server, no network. Receipt images are copied into
+ * files/receipts/ so they survive the source photo being deleted.
+ *
+ * The format is intentionally plain JSON so export/backup is the same file,
+ * and a future move to Room/SQLite can import it without loss.
+ */
+class GroceryRepository(context: Context) {
+
+    private val dataFile = File(context.filesDir, "grocery-data.json")
+    val receiptsDir: File = File(context.filesDir, "receipts").apply { mkdirs() }
+
+    data class Data(
+        val receipts: List<Receipt> = emptyList(),
+        val aliases: List<ProductAlias> = emptyList(),
+        val customCategories: List<String> = emptyList(),
+    )
+
+    fun load(): Data {
+        if (!dataFile.exists()) return Data()
+        return runCatching { decode(JSONObject(dataFile.readText())) }.getOrElse { Data() }
+    }
+
+    fun save(data: Data) {
+        val tmp = File(dataFile.parentFile, "grocery-data.json.tmp")
+        tmp.writeText(encode(data).toString(2))
+        tmp.renameTo(dataFile)
+    }
+
+    fun exportJson(data: Data): String = encode(data).toString(2)
+
+    fun exportCsv(data: Data): String {
+        val sb = StringBuilder()
+        sb.appendLine("date,store,product,raw_name,category,quantity,unit,unit_price_cad,line_total_cad,receipt_total_cad,source")
+        for (receipt in data.receipts.sortedBy { it.date }) {
+            for (item in receipt.items) {
+                sb.appendLine(
+                    listOf(
+                        receipt.date.toString(),
+                        csv(receipt.store),
+                        csv(item.productName),
+                        csv(item.rawName),
+                        csv(item.category),
+                        trimNumber(item.quantity),
+                        csv(item.unit),
+                        item.normalizedUnitPriceCents?.let { "%.2f".format(it / 100.0) } ?: "",
+                        "%.2f".format(item.lineTotalCents / 100.0),
+                        receipt.totalCents?.let { "%.2f".format(it / 100.0) } ?: "",
+                        receipt.source,
+                    ).joinToString(",")
+                )
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun csv(value: String): String =
+        if (value.contains(',') || value.contains('"') || value.contains('\n')) {
+            "\"" + value.replace("\"", "\"\"") + "\""
+        } else value
+
+    private fun trimNumber(value: Double): String =
+        if (value == value.toLong().toDouble()) value.toLong().toString()
+        else "%.3f".format(value).trimEnd('0').trimEnd('.')
+
+    private fun encode(data: Data): JSONObject {
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("receipts", JSONArray().apply {
+            data.receipts.forEach { put(encodeReceipt(it)) }
+        })
+        root.put("aliases", JSONArray().apply {
+            data.aliases.forEach {
+                put(JSONObject().apply {
+                    put("storeKey", it.storeKey)
+                    put("rawKey", it.rawKey)
+                    put("productName", it.productName)
+                    put("category", it.category)
+                })
+            }
+        })
+        root.put("customCategories", JSONArray(data.customCategories))
+        return root
+    }
+
+    private fun encodeReceipt(receipt: Receipt): JSONObject = JSONObject().apply {
+        put("id", receipt.id)
+        put("store", receipt.store)
+        put("date", receipt.date.toString())
+        receipt.subtotalCents?.let { put("subtotalCents", it) }
+        receipt.taxCents?.let { put("taxCents", it) }
+        receipt.totalCents?.let { put("totalCents", it) }
+        put("source", receipt.source)
+        put("createdAtMillis", receipt.createdAtMillis)
+        put("rawOcrText", receipt.rawOcrText)
+        put("imagePaths", JSONArray(receipt.imagePaths))
+        put("items", JSONArray().apply {
+            receipt.items.forEach { item ->
+                put(JSONObject().apply {
+                    put("id", item.id)
+                    put("rawName", item.rawName)
+                    put("productName", item.productName)
+                    put("category", item.category)
+                    put("quantity", item.quantity)
+                    put("unit", item.unit)
+                    item.unitPriceCents?.let { put("unitPriceCents", it) }
+                    put("lineTotalCents", item.lineTotalCents)
+                    put("lowConfidence", item.lowConfidence)
+                })
+            }
+        })
+    }
+
+    private fun decode(root: JSONObject): Data {
+        val receipts = mutableListOf<Receipt>()
+        val receiptsJson = root.optJSONArray("receipts") ?: JSONArray()
+        for (i in 0 until receiptsJson.length()) {
+            val r = receiptsJson.getJSONObject(i)
+            val items = mutableListOf<LineItem>()
+            val itemsJson = r.optJSONArray("items") ?: JSONArray()
+            for (j in 0 until itemsJson.length()) {
+                val item = itemsJson.getJSONObject(j)
+                items += LineItem(
+                    id = item.optString("id"),
+                    rawName = item.optString("rawName"),
+                    productName = item.optString("productName"),
+                    category = item.optString("category", Categories.OTHER),
+                    quantity = item.optDouble("quantity", 1.0),
+                    unit = item.optString("unit", "each"),
+                    unitPriceCents = if (item.has("unitPriceCents")) item.getLong("unitPriceCents") else null,
+                    lineTotalCents = item.optLong("lineTotalCents"),
+                    lowConfidence = item.optBoolean("lowConfidence"),
+                )
+            }
+            val images = mutableListOf<String>()
+            val imagesJson = r.optJSONArray("imagePaths") ?: JSONArray()
+            for (j in 0 until imagesJson.length()) images += imagesJson.getString(j)
+            receipts += Receipt(
+                id = r.optString("id"),
+                store = r.optString("store"),
+                date = runCatching { LocalDate.parse(r.optString("date")) }.getOrElse { LocalDate.now() },
+                subtotalCents = if (r.has("subtotalCents")) r.getLong("subtotalCents") else null,
+                taxCents = if (r.has("taxCents")) r.getLong("taxCents") else null,
+                totalCents = if (r.has("totalCents")) r.getLong("totalCents") else null,
+                items = items,
+                imagePaths = images,
+                rawOcrText = r.optString("rawOcrText"),
+                source = r.optString("source", Receipt.SOURCE_MANUAL),
+                createdAtMillis = r.optLong("createdAtMillis"),
+            )
+        }
+        val aliases = mutableListOf<ProductAlias>()
+        val aliasesJson = root.optJSONArray("aliases") ?: JSONArray()
+        for (i in 0 until aliasesJson.length()) {
+            val a = aliasesJson.getJSONObject(i)
+            aliases += ProductAlias(
+                storeKey = a.optString("storeKey"),
+                rawKey = a.optString("rawKey"),
+                productName = a.optString("productName"),
+                category = a.optString("category", Categories.OTHER),
+            )
+        }
+        val custom = mutableListOf<String>()
+        val customJson = root.optJSONArray("customCategories") ?: JSONArray()
+        for (i in 0 until customJson.length()) custom += customJson.getString(i)
+        return Data(receipts, aliases, custom)
+    }
+}

@@ -1,0 +1,114 @@
+package com.ehmarquez.grocerytracker
+
+import java.time.LocalDate
+import java.util.UUID
+
+/** All money is stored as integer cents to avoid floating-point drift. */
+data class LineItem(
+    val id: String = UUID.randomUUID().toString(),
+    val rawName: String = "",
+    val productName: String = "",
+    val category: String = Categories.OTHER,
+    val quantity: Double = 1.0,
+    val unit: String = "each",
+    val unitPriceCents: Long? = null,
+    val lineTotalCents: Long = 0,
+    val lowConfidence: Boolean = false,
+) {
+    /** Price per kg / L / each, when it can be derived honestly. */
+    val normalizedUnitPriceCents: Long?
+        get() = when {
+            unitPriceCents != null -> unitPriceCents
+            quantity > 0.0 -> Math.round(lineTotalCents / quantity)
+            else -> null
+        }
+
+    val normalizedUnitLabel: String
+        get() = when (unit.lowercase()) {
+            "kg", "g" -> "kg"
+            "lb", "lbs" -> "lb"
+            "l", "ml" -> "L"
+            else -> "each"
+        }
+}
+
+data class Receipt(
+    val id: String = UUID.randomUUID().toString(),
+    val store: String = "",
+    val date: LocalDate = LocalDate.now(),
+    val subtotalCents: Long? = null,
+    val taxCents: Long? = null,
+    val totalCents: Long? = null,
+    val items: List<LineItem> = emptyList(),
+    val imagePaths: List<String> = emptyList(),
+    val rawOcrText: String = "",
+    val source: String = SOURCE_MANUAL,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+) {
+    val itemsTotalCents: Long get() = items.sumOf { it.lineTotalCents }
+
+    /** Best available spend figure: printed total, else items + tax. */
+    val spendCents: Long
+        get() = totalCents ?: (itemsTotalCents + (taxCents ?: 0L))
+
+    /**
+     * Difference between the printed total and items + tax.
+     * Null when the receipt total is unknown.
+     */
+    val reconciliationDiffCents: Long?
+        get() = totalCents?.let { it - (itemsTotalCents + (taxCents ?: 0L)) }
+
+    companion object {
+        const val SOURCE_MANUAL = "manual"
+        const val SOURCE_OCR = "ocr"
+    }
+}
+
+/** A remembered correction: this raw receipt name means this product/category. */
+data class ProductAlias(
+    val storeKey: String,
+    val rawKey: String,
+    val productName: String,
+    val category: String,
+)
+
+object Categories {
+    const val MEAT = "Meat"
+    const val PRODUCE = "Produce"
+    const val DAIRY = "Dairy & Eggs"
+    const val BAKERY = "Bakery"
+    const val PANTRY = "Pantry"
+    const val FROZEN = "Frozen"
+    const val BEVERAGES = "Beverages"
+    const val SNACKS = "Snacks"
+    const val HOUSEHOLD = "Household"
+    const val PERSONAL_CARE = "Personal Care"
+    const val OTHER = "Other"
+
+    val defaults = listOf(
+        MEAT, PRODUCE, DAIRY, BAKERY, PANTRY, FROZEN,
+        BEVERAGES, SNACKS, HOUSEHOLD, PERSONAL_CARE, OTHER,
+    )
+}
+
+fun normalizeKey(value: String): String =
+    value.uppercase().replace(Regex("[^A-Z0-9]+"), " ").trim().replace(Regex("\\s+"), " ")
+
+fun formatMoney(cents: Long): String {
+    val sign = if (cents < 0) "-" else ""
+    val abs = kotlin.math.abs(cents)
+    return "%s$%d.%02d".format(sign, abs / 100, abs % 100)
+}
+
+fun parseMoneyToCents(text: String): Long? {
+    val cleaned = text.trim().replace("$", "").replace(",", "")
+    if (cleaned.isEmpty()) return null
+    val negative = cleaned.startsWith("(") && cleaned.endsWith(")") || cleaned.startsWith("-")
+    val numeric = cleaned.trim('(', ')', '-', '+')
+    val value = numeric.toDoubleOrNull() ?: return null
+    val cents = Math.round(value * 100.0)
+    return if (negative) -cents else cents
+}
+
+fun centsToInput(cents: Long?): String =
+    cents?.let { "%.2f".format(it / 100.0) } ?: ""
