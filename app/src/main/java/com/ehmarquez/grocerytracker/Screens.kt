@@ -105,19 +105,20 @@ fun DashboardScreen(
         (totalSpend - prevSpend).toDouble() / prevSpend * 100.0
     } else null
 
+    // Category totals are net of linked discounts (final paid), matching
+    // the items total; unlinked discounts reduce Other.
     val categoryTotals = receipts.flatMap { it.items }
-        .filter { it.lineTotalCents > 0 }
         .groupBy { it.category }
-        .mapValues { (_, items) -> items.sumOf { it.lineTotalCents } }
-        .entries.sortedByDescending { it.value }
+        .mapValues { (_, items) -> items.sumOf { it.finalCents } }
+        .entries.filter { it.value != 0L }.sortedByDescending { it.value }
     val storeTotals = receipts
         .groupBy { it.store.ifBlank { "Unknown store" } }
         .mapValues { (_, rs) -> rs.sumOf { it.spendCents } }
         .entries.sortedByDescending { it.value }
     val topProducts = receipts.flatMap { it.items }
-        .filter { it.lineTotalCents > 0 && it.productName != "Discount" }
+        .filter { it.finalCents > 0 && it.productName != "Discount" }
         .groupBy { it.productName }
-        .mapValues { (_, items) -> items.sumOf { it.lineTotalCents } }
+        .mapValues { (_, items) -> items.sumOf { it.finalCents } }
         .entries.sortedByDescending { it.value }
         .take(5)
 
@@ -445,6 +446,7 @@ fun ReceiptsScreen(
                 receipt.items.any {
                     it.productName.contains(query, ignoreCase = true) ||
                         it.rawName.contains(query, ignoreCase = true) ||
+                        it.productNumber.contains(query, ignoreCase = true) ||
                         it.category.contains(query, ignoreCase = true)
                 })
     }
@@ -585,18 +587,27 @@ fun ReceiptDetailScreen(
                         Text(
                             buildString {
                                 append(item.category)
+                                if (item.productNumber.isNotBlank()) {
+                                    append(" · #${item.productNumber}")
+                                }
                                 if (item.rawName.isNotBlank() && item.rawName != item.productName) {
                                     append(" · “${item.rawName}”")
                                 }
                                 append(" · ${trimQty(item.quantity)} ${item.unit}")
                                 item.normalizedUnitPriceCents?.let {
-                                    append(" · ${formatMoney(it)}/${item.normalizedUnitLabel}")
+                                    append(" · regular ${formatMoney(it)}/${item.normalizedUnitLabel}")
+                                }
+                                if (item.discountCents != 0L) {
+                                    append(
+                                        " · ${formatMoney(item.grossCents)} − " +
+                                            "${formatMoney(item.discountCents)} discount"
+                                    )
                                 }
                             },
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    Text(formatMoney(item.lineTotalCents), fontWeight = FontWeight.Bold)
+                    Text(formatMoney(item.finalCents), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -630,7 +641,7 @@ private fun priceIncreases(data: GroceryRepository.Data): List<PriceIncrease> {
     val products = data.receipts.flatMap { it.items }.map { it.productName }.distinct()
     return products.mapNotNull { product ->
         val observations = observationsFor(data, product)
-            .filter { it.item.normalizedUnitPriceCents != null && it.item.lineTotalCents > 0 }
+            .filter { it.item.normalizedUnitPriceCents != null && it.item.grossCents > 0 }
         if (observations.size < 2) return@mapNotNull null
         val latest = observations.last()
         val previous = observations.dropLast(1)
@@ -684,6 +695,7 @@ fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
             (query.isBlank() ||
                 item.productName.contains(query, ignoreCase = true) ||
                 item.rawName.contains(query, ignoreCase = true) ||
+                item.productNumber.contains(query, ignoreCase = true) ||
                 item.category.contains(query, ignoreCase = true) ||
                 receipt.store.contains(query, ignoreCase = true))
     }.groupBy { (_, item) -> item.productName }
@@ -697,7 +709,7 @@ fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
             ProductSummary(
                 name = name,
                 category = latest.category,
-                totalCents = pairs.sumOf { it.second.lineTotalCents },
+                totalCents = pairs.sumOf { it.second.finalCents },
                 purchases = pairs.size,
                 lastDate = sortedPairs.last().first.date,
                 latestUnitPrice = latestPrice,
@@ -806,6 +818,15 @@ fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
     }
 }
 
+/** Which price series product history shows. Regular is the default. */
+enum class PriceBasis(val label: String) { Regular("Regular price"), Sale("Sale price") }
+
+fun LineItem.unitPriceFor(basis: PriceBasis): Long? = when (basis) {
+    PriceBasis.Regular -> normalizedUnitPriceCents
+    PriceBasis.Sale -> normalizedFinalUnitPriceCents
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailScreen(
     data: GroceryRepository.Data,
@@ -813,16 +834,17 @@ fun ProductDetailScreen(
     onBack: () -> Unit,
     onOpenReceipt: (String) -> Unit,
 ) {
+    var basis by remember(productName) { mutableStateOf(PriceBasis.Regular) }
     val observations = observationsFor(data, productName)
     val priced = observations.filter {
-        it.item.normalizedUnitPriceCents != null && it.item.lineTotalCents > 0
+        it.item.unitPriceFor(basis) != null && it.item.grossCents > 0
     }
     val latest = priced.lastOrNull()
     val sameUnit = if (latest == null) emptyList() else priced.filter {
         it.item.normalizedUnitLabel == latest.item.normalizedUnitLabel
     }
-    val prices = sameUnit.mapNotNull { it.item.normalizedUnitPriceCents }
-    val best = sameUnit.minByOrNull { it.item.normalizedUnitPriceCents ?: Long.MAX_VALUE }
+    val prices = sameUnit.mapNotNull { it.item.unitPriceFor(basis) }
+    val best = sameUnit.minByOrNull { it.item.unitPriceFor(basis) ?: Long.MAX_VALUE }
 
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -834,8 +856,21 @@ fun ProductDetailScreen(
                     Text(productName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
                         "${observations.size} purchase${if (observations.size == 1) "" else "s"} · " +
-                            formatMoney(observations.sumOf { it.item.lineTotalCents }) + " total",
+                            formatMoney(observations.sumOf { it.item.finalCents }) + " paid" +
+                            if (observations.any { it.item.discountCents != 0L }) {
+                                " (${formatMoney(observations.sumOf { it.item.grossCents })} regular)"
+                            } else "",
                         style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PriceBasis.entries.forEach { option ->
+                    FilterChip(
+                        selected = basis == option,
+                        onClick = { basis = option },
+                        label = { Text(option.label) },
                     )
                 }
             }
@@ -844,7 +879,7 @@ fun ProductDetailScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SummaryCard(
                         "Latest",
-                        "${formatMoney(latest.item.normalizedUnitPriceCents!!)}/${latest.item.normalizedUnitLabel}",
+                        "${formatMoney(latest.item.unitPriceFor(basis)!!)}/${latest.item.normalizedUnitLabel}",
                         Modifier.weight(1f),
                     )
                     SummaryCard(
@@ -860,7 +895,7 @@ fun ProductDetailScreen(
                 }
                 best?.let {
                     Text(
-                        "Best unit price so far: ${it.receipt.store} on ${it.receipt.date.format(dateFormat)}.",
+                        "Best ${basis.label.lowercase()} so far: ${it.receipt.store} on ${it.receipt.date.format(dateFormat)}.",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -869,10 +904,10 @@ fun ProductDetailScreen(
         }
         if (sameUnit.size >= 2) {
             item {
-                SectionTitle("Unit price history")
+                SectionTitle("${basis.label} history")
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        PriceLineChart(sameUnit)
+                        PriceLineChart(sameUnit, basis)
                     }
                 }
             }
@@ -892,8 +927,18 @@ fun ProductDetailScreen(
                         Text(
                             buildString {
                                 append("${trimQty(item.quantity)} ${item.unit}")
-                                item.normalizedUnitPriceCents?.let {
+                                item.unitPriceFor(basis)?.let {
                                     append(" · ${formatMoney(it)}/${item.normalizedUnitLabel}")
+                                }
+                                if (item.discountCents != 0L) {
+                                    append(
+                                        " · ${formatMoney(item.grossCents)} − " +
+                                            "${formatMoney(item.discountCents)} = " +
+                                            formatMoney(item.finalCents)
+                                    )
+                                }
+                                if (item.productNumber.isNotBlank()) {
+                                    append(" · #${item.productNumber}")
                                 }
                                 if (item.rawName.isNotBlank() && item.rawName != item.productName) {
                                     append(" · “${item.rawName}”")
@@ -902,7 +947,7 @@ fun ProductDetailScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    Text(formatMoney(item.lineTotalCents), fontWeight = FontWeight.Bold)
+                    Text(formatMoney(item.finalCents), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -911,8 +956,8 @@ fun ProductDetailScreen(
 }
 
 @Composable
-private fun PriceLineChart(observations: List<ProductObservation>) {
-    val prices = observations.map { (it.item.normalizedUnitPriceCents ?: 0L).toFloat() }
+private fun PriceLineChart(observations: List<ProductObservation>, basis: PriceBasis) {
+    val prices = observations.map { (it.item.unitPriceFor(basis) ?: 0L).toFloat() }
     val min = prices.min()
     val max = prices.max()
     val range = (max - min).coerceAtLeast(1f)

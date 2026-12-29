@@ -19,7 +19,10 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
 - **Manual entry** for a whole receipt or a single quick item.
 - **Canonical products.** Raw receipt names (`KS CHKN BRST`) map to a
   normalized product (`Chicken Breast`). Corrections are remembered per
-  store, so the next receipt from that store applies them automatically.
+  store chain and product number (when the receipt prints one), so they
+  apply at every location of that chain — every Costco, not just one —
+  even if OCR garbles the name; the same number at another chain never
+  matches. Store + receipt-name matching is the fallback.
   In the review screen, each item also has two override options: apply the
   product/category to **all existing items** with that product, and/or
   remember it for **all future items** read in as that product, from any
@@ -27,8 +30,8 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
   the global product rule.
 - **Honest unit prices.** Quantity + unit (each/kg/lb/L) are stored with every
   line, so price history compares $/kg, not just pack totals. The review
-  screen has a price-per-unit field ($/kg, $/lb, …) kept in sync with the
-  line total both ways, and switching an item between kg and lb converts
+  screen has a regular price-per-unit field ($/kg, $/lb, …) kept in sync
+  with the gross line total both ways, and switching an item between kg and lb converts
   quantity and price so the total holds. History always normalizes weight
   to $/kg (1 kg = 2.20462 lb), so kg and lb purchases of a product form
   one comparable series.
@@ -40,8 +43,17 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
   trips, average trip, change vs. the previous period, a spending-over-time
   bar chart, category and store breakdowns, top products, recent price
   increases, and recent receipts.
+- **Gross vs. final price.** Each item records the printed (regular)
+  price, any linked discount, and the final amount paid. Coupon lines
+  that reference a product number (Costco's `0000390243 / 137959 5.00-`)
+  fold into that item instead of becoming separate Discount rows;
+  unlinked discounts stay as negative rows so totals reconcile.
+  Dashboard, category, and store totals use final paid.
 - **Product price history**: search "chicken" for every purchase, latest /
   lowest / average unit price, best store so far, and a unit-price chart.
+  History defaults to **regular price**, with a Sale price toggle showing
+  final paid unit prices — so a "sale" can be checked against the regular
+  trend. Price-increase detection uses regular price.
 - **Export / import.** Export CSV (one row per item) or a JSON backup, and
   import a JSON backup on another device. Import previews the backup, then
   merges by receipt ID — receipts already present are kept as they are, so

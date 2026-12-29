@@ -37,6 +37,9 @@ class ReceiptParserTest {
         assertEquals("Chicken Breast", chicken.productName)
         assertEquals(Categories.MEAT, chicken.category)
         assertEquals(2499L, chicken.lineTotalCents)
+        assertEquals("1234567", chicken.productNumber)
+        assertEquals(2499L, chicken.grossCents)
+        assertEquals(0L, chicken.discountCents)
 
         val discount = receipt.items.first { it.productName == "Discount" }
         assertEquals(-500L, discount.lineTotalCents)
@@ -218,12 +221,26 @@ class ReceiptParserTest {
         assertEquals(34487L, receipt.subtotalCents)
         assertEquals(2233L, receipt.taxCents)
         assertEquals(36720L, receipt.totalCents)
-        assertEquals(29, receipt.items.size)
-        val discounts = receipt.items.filter { it.productName == "Discount" }
-        assertEquals(5, discounts.size)
-        assertEquals(-1800L, discounts.sumOf { it.lineTotalCents })
-        assertEquals(24, receipt.items.count { it.productName != "Discount" })
+        // All five coupons link by product number into their items:
+        // 24 items, no separate Discount rows, gross and final both kept.
+        assertEquals(24, receipt.items.size)
+        assertEquals(0, receipt.items.count { it.productName == "Discount" })
+        assertEquals(1800L, receipt.items.sumOf { it.discountCents })
         assertEquals(0L, receipt.reconciliationDiffCents)
+        fun byNumber(number: String) = receipt.items.first { it.productNumber == number }
+        val coffee = byNumber("137959")
+        assertEquals(2399L, coffee.grossCents)
+        assertEquals(500L, coffee.discountCents)
+        assertEquals(1899L, coffee.finalCents)
+        assertEquals(2399L, coffee.normalizedUnitPriceCents)
+        assertEquals(1899L, coffee.normalizedFinalUnitPriceCents)
+        assertEquals(999L, byNumber("57554").finalCents)
+        assertEquals(449L, byNumber("1562").finalCents)
+        assertEquals(1299L, byNumber("2417309").finalCents)
+        assertEquals(1999L, byNumber("1853751").finalCents)
+        // Short Costco numbers are captured too.
+        assertEquals("663", receipt.items.first { it.rawName.startsWith("GRAY") }.productNumber)
+        assertEquals("4788", receipt.items.first { it.rawName.startsWith("LAC") }.productNumber)
     }
 
     @Test
@@ -232,5 +249,59 @@ class ReceiptParserTest {
         assertNotNull(receipt.items.singleOrNull())
         assertTrue(receipt.items.single().lowConfidence)
         assertEquals(Categories.OTHER, receipt.items.single().category)
+    }
+
+    @Test
+    fun productNumberAliasMatchesChainWideButNotAcrossChains() {
+        val alias = ProductAlias(
+            storeKey = storeChainKey("Costco"),
+            rawKey = normalizeKey("KS CHKN BRST"),
+            productName = "Chicken Breast",
+            category = Categories.MEAT,
+            productNumber = "1234567",
+        )
+        // Garbled name, different Costco location: number still matches.
+        val garbled = LineItem(
+            rawName = "KS CHKN BR5T", productName = "Ks Chkn Br5t",
+            productNumber = "1234567", lineTotalCents = 2499,
+        )
+        val matched = ReceiptParser.applyAlias(garbled, "Costco Wholesale #999", listOf(alias))
+        assertEquals("Chicken Breast", matched.productName)
+        assertEquals(Categories.MEAT, matched.category)
+        // Same number at Walmart is a different key: no match.
+        val walmart = ReceiptParser.applyAlias(garbled, "Walmart", listOf(alias))
+        assertEquals("Ks Chkn Br5t", walmart.productName)
+    }
+
+    @Test
+    fun duplicateItemsEachTakeOneCouponAndUnlinkedStays() {
+        val receipt = ReceiptParser.parse(
+            """
+            COSTCO
+            4094722 WOOLITE DARK 23.99 H
+            4094722 WOOLITE DARK 23.99 H
+            0000390243 / 4094722 5.00-
+            0000390244 / 4094722 5.00-
+            0000390245 / 9999999 2.00-
+            SUBTOTAL 35.98
+            TAX 0.00
+            TOTAL 35.98
+            """.trimIndent()
+        )
+        val woolite = receipt.items.filter { it.productNumber == "4094722" }
+        assertEquals(2, woolite.size)
+        assertTrue(woolite.all { it.discountCents == 500L && it.finalCents == 1899L })
+        val unlinked = receipt.items.filter { it.productName == "Discount" }
+        assertEquals(1, unlinked.size)
+        assertEquals(-200L, unlinked.single().lineTotalCents)
+        assertEquals(0L, receipt.reconciliationDiffCents)
+    }
+
+    @Test
+    fun oldItemsWithoutGrossOrDiscountTreatFinalAsRegular() {
+        val old = LineItem(productName = "Milk", lineTotalCents = 648)
+        assertEquals(648L, old.grossCents)
+        assertEquals(648L, old.normalizedUnitPriceCents)
+        assertEquals(648L, old.normalizedFinalUnitPriceCents)
     }
 }

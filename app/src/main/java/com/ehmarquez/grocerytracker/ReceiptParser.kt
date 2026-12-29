@@ -27,7 +27,8 @@ object ReceiptParser {
         """^(\d+(?:\.\d+)?)\s*(?:x|@)\s*\$?(\d+(?:\.\d{1,2})?)\s*$""",
         RegexOption.IGNORE_CASE,
     )
-    private val leadingSku = Regex("""^\d{4,13}\s+""")
+    // Leading store item number, including short Costco numbers ("663 GRAY").
+    private val leadingSku = Regex("""^(\d{3,13})\s+(?=[A-Za-z*#])""")
 
     private val knownStores = listOf(
         "Costco", "Walmart", "Metro", "Loblaws", "No Frills", "FreshCo",
@@ -124,11 +125,27 @@ object ReceiptParser {
                     // Costco coupon references are just numbers around a
                     // slash ("0000390243 / 137959") with a negative amount.
                     (amount < 0 && namePart.count { it.isLetter() } == 0) -> {
+                    // The number after the slash is the discounted item's
+                    // product number; linking happens after the full parse
+                    // so it works whether the coupon prints before or
+                    // after the item. Unlinked discounts stay as rows.
+                    val referenced = Regex("""\/\s*(\d{3,13})""").find(namePart)
+                        ?.groupValues?.get(1)
+                        ?: Regex("""\b(\d{3,13})\b""").findAll(namePart)
+                            .map { it.groupValues[1] }
+                            .firstOrNull { ref ->
+                                items.any {
+                                    normalizeProductNumber(it.productNumber) ==
+                                        normalizeProductNumber(ref)
+                                }
+                            }
+                        ?: ""
                     items += LineItem(
                         rawName = cleanName(namePart),
                         productName = "Discount",
                         category = Categories.OTHER,
                         lineTotalCents = -kotlin.math.abs(amount),
+                        productNumber = referenced,
                     )
                 }
                 else -> {
@@ -139,6 +156,8 @@ object ReceiptParser {
                         productName = canonicalProductName(rawName),
                         category = inferCategory(rawName),
                         lineTotalCents = amount,
+                        productNumber = leadingSku.find(namePart)?.groupValues?.get(1) ?: "",
+                        grossLineTotalCents = amount,
                         lowConfidence = inferCategory(rawName) == Categories.OTHER ||
                             rawName.count { it.isDigit() } > rawName.count { it.isLetter() },
                     )
@@ -157,6 +176,8 @@ object ReceiptParser {
             }
         }
 
+        linkDiscounts(items)
+
         if (total == null && subtotal != null) total = subtotal + (tax ?: 0L)
 
         return Receipt(
@@ -172,10 +193,52 @@ object ReceiptParser {
         )
     }
 
+    /**
+     * Fold each discount that references a product number into that item:
+     * gross stays the printed price, discount and final paid are recorded
+     * separately. With duplicates, each coupon takes the next matching row
+     * not yet discounted. Discounts matching nothing stay as their own
+     * negative rows so receipt totals still reconcile.
+     */
+    private fun linkDiscounts(items: MutableList<LineItem>) {
+        val discountIndexes = items.indices.filter {
+            items[it].productName == "Discount" && items[it].productNumber.isNotBlank()
+        }
+        val remove = mutableSetOf<Int>()
+        for (index in discountIndexes) {
+            val discount = items[index]
+            val amount = kotlin.math.abs(discount.lineTotalCents)
+            val target = items.indices.firstOrNull { i ->
+                i !in remove && i != index &&
+                    items[i].productName != "Discount" &&
+                    items[i].discountCents == 0L &&
+                    normalizeProductNumber(items[i].productNumber) ==
+                        normalizeProductNumber(discount.productNumber)
+            } ?: continue
+            val item = items[target]
+            items[target] = item.copy(
+                grossLineTotalCents = item.grossCents,
+                discountCents = item.discountCents + amount,
+                lineTotalCents = item.lineTotalCents - amount,
+            )
+            remove += index
+        }
+        items.removeAll(remove.map { items[it] }.toSet())
+    }
+
     fun applyAlias(item: LineItem, store: String, aliases: List<ProductAlias>): LineItem {
-        val storeKey = normalizeKey(store)
+        val storeKey = storeChainKey(store)
         val rawKey = normalizeKey(item.rawName)
-        val alias = aliases.firstOrNull { it.rawKey == rawKey && it.storeKey == storeKey }
+        val number = normalizeProductNumber(item.productNumber)
+        // Chain + product number first: it survives garbled names and
+        // wording changes, and matches at every location of the chain.
+        val alias = (if (number.isNotBlank() && storeKey.isNotBlank()) {
+            aliases.firstOrNull {
+                it.storeKey == storeKey &&
+                    normalizeProductNumber(it.productNumber) == number
+            }
+        } else null)
+            ?: aliases.firstOrNull { it.rawKey == rawKey && it.storeKey == storeKey }
             ?: aliases.firstOrNull { it.rawKey == rawKey && it.storeKey.isEmpty() }
             ?: return item
         return item.copy(
@@ -257,6 +320,7 @@ object ReceiptParser {
 
     private fun cleanName(name: String): String =
         name.replace(leadingSku, "")
+            .replace(Regex("""^\d{3,13}\s+"""), "")
             .replace(Regex("""^[*#\-]+\s*"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()

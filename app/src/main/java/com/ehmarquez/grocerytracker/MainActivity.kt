@@ -265,12 +265,18 @@ fun GroceryApp(repository: GroceryRepository) {
         for (item in receipt.items) {
             if (item.rawName.isBlank() || item.productName.isBlank()) continue
             val alias = ProductAlias(
-                storeKey = normalizeKey(receipt.store),
+                storeKey = storeChainKey(receipt.store),
                 rawKey = normalizeKey(item.rawName),
                 productName = item.productName,
                 category = item.category,
+                productNumber = item.productNumber,
             )
-            aliases = aliases.filterNot { it.storeKey == alias.storeKey && it.rawKey == alias.rawKey } + alias
+            aliases = aliases.filterNot {
+                it.storeKey == alias.storeKey && (it.rawKey == alias.rawKey ||
+                    (alias.productNumber.isNotBlank() &&
+                        normalizeProductNumber(it.productNumber) ==
+                        normalizeProductNumber(alias.productNumber)))
+            } + alias
         }
         // Scoped overrides chosen in the review screen.
         var rules = data.productRules
@@ -603,21 +609,37 @@ private class ItemDraft(
     category: String,
     quantity: String,
     unit: String,
-    lineTotal: String,
+    grossTotal: String,
     val lowConfidence: Boolean,
     unitPrice: String = "",
+    productNumber: String = "",
+    discount: String = "",
+    finalTotal: String = grossTotal,
 ) {
     val originalProductName: String = productName
     var rawName by mutableStateOf(rawName)
     var productName by mutableStateOf(productName)
+    var productNumber by mutableStateOf(productNumber)
     var category by mutableStateOf(category)
     var applyToExisting by mutableStateOf(false)
     var applyToFuture by mutableStateOf(false)
     var quantity by mutableStateOf(quantity)
     var unit by mutableStateOf(unit)
-    var lineTotal by mutableStateOf(lineTotal)
-    /** Price per one [unit] (e.g. $/lb or $/kg), kept in sync with line total. */
+    /** Regular (printed) line total before any discount. */
+    var grossTotal by mutableStateOf(grossTotal)
+    /** Linked discount amount; final = gross - discount. */
+    var discount by mutableStateOf(discount)
+    /** Final amount paid for the line. */
+    var finalTotal by mutableStateOf(finalTotal)
+    /** Gross price per one [unit] (e.g. $/lb or $/kg), synced with gross total. */
     var unitPrice by mutableStateOf(unitPrice)
+
+    /** Recompute final from gross and discount after either changes. */
+    fun syncFinal() {
+        val gross = parseMoneyToCents(grossTotal) ?: return
+        val disc = parseMoneyToCents(discount) ?: 0L
+        finalTotal = centsToInput(gross - disc)
+    }
 }
 
 private fun trimNumberInput(value: Double): String =
@@ -656,21 +678,26 @@ fun ReceiptReviewScreen(
                             item.quantity.toLong().toString()
                         } else item.quantity.toString(),
                         unit = item.unit,
-                        lineTotal = centsToInput(item.lineTotalCents),
+                        grossTotal = centsToInput(item.grossCents),
                         lowConfidence = item.lowConfidence,
                         unitPrice = centsToInput(
                             item.unitPriceCents
                                 ?: if (item.quantity > 0) {
-                                    Math.round(item.lineTotalCents / item.quantity)
+                                    Math.round(item.grossCents / item.quantity)
                                 } else null
                         ),
+                        productNumber = item.productNumber,
+                        discount = if (item.discountCents != 0L) {
+                            centsToInput(item.discountCents)
+                        } else "",
+                        finalTotal = centsToInput(item.finalCents),
                     )
                 )
             }
             if (isEmpty()) add(ItemDraft(java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER, "1", "each", "", false))
         }
     }
-    val itemsTotal = items.sumOf { parseMoneyToCents(it.lineTotal) ?: 0L }
+    val itemsTotal = items.sumOf { parseMoneyToCents(it.finalTotal) ?: 0L }
     val tax = parseMoneyToCents(taxText) ?: 0L
     val total = parseMoneyToCents(totalText)
     val diff = total?.let { it - (itemsTotal + tax) }
@@ -792,13 +819,22 @@ fun ReceiptReviewScreen(
                                     Icon(Icons.Filled.Delete, contentDescription = "Remove item")
                                 }
                             }
-                            OutlinedTextField(
-                                value = item.rawName,
-                                onValueChange = { item.rawName = it },
-                                label = { Text("Receipt name") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = item.rawName,
+                                    onValueChange = { item.rawName = it },
+                                    label = { Text("Receipt name") },
+                                    modifier = Modifier.weight(1.6f),
+                                    singleLine = true,
+                                )
+                                OutlinedTextField(
+                                    value = item.productNumber,
+                                    onValueChange = { item.productNumber = it.trim() },
+                                    label = { Text("Product #") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                )
+                            }
                             SuggestionField("Product (for price history)", item.productName, knownProducts) {
                                 item.productName = it
                             }
@@ -815,7 +851,8 @@ fun ReceiptReviewScreen(
                                         val qty = value.toDoubleOrNull()
                                         val price = parseMoneyToCents(item.unitPrice)
                                         if (qty != null && qty > 0 && price != null) {
-                                            item.lineTotal = centsToInput(Math.round(qty * price))
+                                            item.grossTotal = centsToInput(Math.round(qty * price))
+                                            item.syncFinal()
                                         }
                                     },
                                     label = { Text("Qty") },
@@ -826,7 +863,7 @@ fun ReceiptReviewScreen(
                                 Box(modifier = Modifier.weight(0.8f)) {
                                     DropdownField("Unit", item.unit, listOf("each", "kg", "lb", "L")) { newUnit ->
                                         // Switching kg <-> lb converts qty and
-                                        // price-per-unit so the line total holds.
+                                        // price-per-unit so the gross total holds.
                                         val qty = item.quantity.toDoubleOrNull()
                                         val price = parseMoneyToCents(item.unitPrice)
                                         if (qty != null && price != null) {
@@ -857,35 +894,65 @@ fun ReceiptReviewScreen(
                                         val qty = item.quantity.toDoubleOrNull()
                                         val price = parseMoneyToCents(value)
                                         if (qty != null && qty > 0 && price != null) {
-                                            item.lineTotal = centsToInput(Math.round(qty * price))
+                                            item.grossTotal = centsToInput(Math.round(qty * price))
+                                            item.syncFinal()
                                         }
                                     },
-                                    label = { Text("Price $ / ${item.unit}") },
+                                    label = { Text("Regular $ / ${item.unit}") },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 )
                                 OutlinedTextField(
-                                    value = item.lineTotal,
+                                    value = item.grossTotal,
                                     onValueChange = { value ->
-                                        item.lineTotal = value
+                                        item.grossTotal = value
                                         val qty = item.quantity.toDoubleOrNull()
                                         val line = parseMoneyToCents(value)
                                         if (qty != null && qty > 0 && line != null) {
                                             item.unitPrice = centsToInput(Math.round(line / qty))
                                         }
+                                        item.syncFinal()
                                     },
-                                    label = { Text("Line total $") },
+                                    label = { Text("Gross total $") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = item.discount,
+                                    onValueChange = { value ->
+                                        item.discount = value
+                                        item.syncFinal()
+                                    },
+                                    label = { Text("Discount $") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                OutlinedTextField(
+                                    value = item.finalTotal,
+                                    onValueChange = { value ->
+                                        item.finalTotal = value
+                                        val gross = parseMoneyToCents(item.grossTotal)
+                                        val final = parseMoneyToCents(value)
+                                        if (gross != null && final != null) {
+                                            item.discount = centsToInput(gross - final)
+                                        }
+                                    },
+                                    label = { Text("Final paid $") },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 )
                             }
                             val qty = item.quantity.toDoubleOrNull()
-                            val line = parseMoneyToCents(item.lineTotal)
+                            val line = parseMoneyToCents(item.grossTotal)
                             if (qty != null && qty > 0 && line != null && item.unit == "lb") {
                                 Text(
-                                    "History compares in kg: " +
+                                    Regular history compares in kg: " +
                                         "${formatMoney(Math.round(line / qty * LineItem.LB_PER_KG))} / kg",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -950,7 +1017,11 @@ fun ReceiptReviewScreen(
                     onClick = {
                         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                         val parsedPairs = items.mapNotNull { item ->
-                            val line = parseMoneyToCents(item.lineTotal) ?: return@mapNotNull null
+                            val discount = parseMoneyToCents(item.discount) ?: 0L
+                            val gross = parseMoneyToCents(item.grossTotal)
+                                ?: parseMoneyToCents(item.finalTotal)?.plus(discount)
+                                ?: return@mapNotNull null
+                            val final = parseMoneyToCents(item.finalTotal) ?: (gross - discount)
                             val raw = item.rawName.trim()
                             val product = item.productName.trim().ifBlank {
                                 if (raw.isBlank()) return@mapNotNull null
@@ -964,8 +1035,11 @@ fun ReceiptReviewScreen(
                                 quantity = item.quantity.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
                                 unit = item.unit,
                                 unitPriceCents = parseMoneyToCents(item.unitPrice),
-                                lineTotalCents = line,
+                                lineTotalCents = final,
                                 lowConfidence = false,
+                                productNumber = item.productNumber.trim(),
+                                grossLineTotalCents = gross,
+                                discountCents = gross - final,
                             )
                             val override = if (item.applyToExisting || item.applyToFuture) {
                                 ProductOverride(
@@ -982,7 +1056,7 @@ fun ReceiptReviewScreen(
                         val overrides = parsedPairs.mapNotNull { it.second }
                         when {
                             date == null -> error = "Enter the date as yyyy-mm-dd."
-                            parsedItems.isEmpty() -> error = "Add at least one item with a name and a line total."
+                            parsedItems.isEmpty() -> error = "Add at least one item with a name and a gross or final total."
                             else -> onSave(
                                 draft.copy(
                                     store = store.trim().ifBlank { "Unknown store" },

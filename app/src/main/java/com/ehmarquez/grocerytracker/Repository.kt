@@ -66,7 +66,7 @@ class GroceryRepository(context: Context) {
 
     fun exportCsv(data: Data): String {
         val sb = StringBuilder()
-        sb.appendLine("date,store,product,raw_name,category,quantity,unit,unit_price_cad,unit_price_per,line_total_cad,receipt_total_cad,source")
+        sb.appendLine("date,store,product,raw_name,product_number,category,quantity,unit,regular_unit_price_cad,sale_unit_price_cad,unit_price_per,gross_total_cad,discount_cad,final_total_cad,receipt_total_cad,source")
         for (receipt in data.receipts.sortedBy { it.date }) {
             for (item in receipt.items) {
                 sb.appendLine(
@@ -75,12 +75,16 @@ class GroceryRepository(context: Context) {
                         csv(receipt.store),
                         csv(item.productName),
                         csv(item.rawName),
+                        csv(item.productNumber),
                         csv(item.category),
                         trimNumber(item.quantity),
                         csv(item.unit),
                         item.normalizedUnitPriceCents?.let { "%.2f".format(it / 100.0) } ?: "",
+                        item.normalizedFinalUnitPriceCents?.let { "%.2f".format(it / 100.0) } ?: "",
                         item.normalizedUnitLabel,
-                        "%.2f".format(item.lineTotalCents / 100.0),
+                        "%.2f".format(item.grossCents / 100.0),
+                        "%.2f".format(item.discountCents / 100.0),
+                        "%.2f".format(item.finalCents / 100.0),
                         receipt.totalCents?.let { "%.2f".format(it / 100.0) } ?: "",
                         receipt.source,
                     ).joinToString(",")
@@ -112,6 +116,7 @@ class GroceryRepository(context: Context) {
                     put("rawKey", it.rawKey)
                     put("productName", it.productName)
                     put("category", it.category)
+                    put("productNumber", it.productNumber)
                 })
             }
         })
@@ -151,6 +156,9 @@ class GroceryRepository(context: Context) {
                     item.unitPriceCents?.let { put("unitPriceCents", it) }
                     put("lineTotalCents", item.lineTotalCents)
                     put("lowConfidence", item.lowConfidence)
+                    put("productNumber", item.productNumber)
+                    put("grossLineTotalCents", item.grossCents)
+                    put("discountCents", item.discountCents)
                 })
             }
         })
@@ -175,6 +183,11 @@ class GroceryRepository(context: Context) {
                     unitPriceCents = if (item.has("unitPriceCents")) item.getLong("unitPriceCents") else null,
                     lineTotalCents = item.optLong("lineTotalCents"),
                     lowConfidence = item.optBoolean("lowConfidence"),
+                    productNumber = item.optString("productNumber"),
+                    grossLineTotalCents = if (item.has("grossLineTotalCents")) {
+                        item.getLong("grossLineTotalCents")
+                    } else null,
+                    discountCents = item.optLong("discountCents"),
                 )
             }
             val images = mutableListOf<String>()
@@ -203,6 +216,7 @@ class GroceryRepository(context: Context) {
                 rawKey = a.optString("rawKey"),
                 productName = a.optString("productName"),
                 category = a.optString("category", Categories.OTHER),
+                productNumber = a.optString("productNumber"),
             )
         }
         val custom = mutableListOf<String>()

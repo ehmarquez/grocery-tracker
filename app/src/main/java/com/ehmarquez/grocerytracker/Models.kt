@@ -12,26 +12,52 @@ data class LineItem(
     val quantity: Double = 1.0,
     val unit: String = "each",
     val unitPriceCents: Long? = null,
+    /** Final amount paid for this line: gross minus any linked discount. */
     val lineTotalCents: Long = 0,
     val lowConfidence: Boolean = false,
+    /** Store-chain product/item number as printed, e.g. Costco "4094722". */
+    val productNumber: String = "",
+    /** Printed (regular) line total before discounts; null on old data. */
+    val grossLineTotalCents: Long? = null,
+    /** Discount linked to this item, as a positive amount. */
+    val discountCents: Long = 0,
 ) {
+    /** Regular-price line total. Old items have no discount, so gross = final. */
+    val grossCents: Long get() = grossLineTotalCents ?: (lineTotalCents + discountCents)
+
+    /** Final paid line total (same value as [lineTotalCents], named for clarity). */
+    val finalCents: Long get() = lineTotalCents
+
     /**
      * Price per kg / L / each, when it can be derived honestly. Weight is
      * always normalized to kg (lb purchases convert at [LB_PER_KG]) so kg
      * and lb history for a product form one comparable series.
      * [unitPriceCents], when set, is the price per one [unit] as entered.
      */
+    /**
+     * Regular (gross) unit price, normalized to kg/L/each. This is the
+     * default history series; [normalizedFinalUnitPriceCents] is the sale
+     * series. [unitPriceCents], when set, is the gross price per [unit].
+     */
     val normalizedUnitPriceCents: Long?
         get() {
             val perUnit = unitPriceCents?.toDouble()
-                ?: if (quantity > 0.0) lineTotalCents / quantity else return null
-            val normalized = when (unit.lowercase()) {
-                "lb", "lbs" -> perUnit * LB_PER_KG
-                "g", "ml" -> perUnit * 1000.0
-                else -> perUnit
-            }
-            return Math.round(normalized)
+                ?: if (quantity > 0.0) grossCents / quantity else return null
+            return normalizedPrice(perUnit)
         }
+
+    /** Final paid (sale) unit price, normalized the same way. */
+    val normalizedFinalUnitPriceCents: Long?
+        get() = if (quantity > 0.0) normalizedPrice(finalCents / quantity) else null
+
+    private fun normalizedPrice(perUnit: Double): Long {
+        val normalized = when (unit.lowercase()) {
+            "lb", "lbs" -> perUnit * LB_PER_KG
+            "g", "ml" -> perUnit * 1000.0
+            else -> perUnit
+        }
+        return Math.round(normalized)
+    }
 
     val normalizedUnitLabel: String
         get() = when (unit.lowercase()) {
@@ -83,6 +109,8 @@ data class ProductAlias(
     val rawKey: String,
     val productName: String,
     val category: String,
+    /** Chain product number this correction also matches on, when known. */
+    val productNumber: String = "",
 )
 
 /**
@@ -145,3 +173,24 @@ fun parseMoneyToCents(text: String): Long? {
 
 fun centsToInput(cents: Long?): String =
     cents?.let { "%.2f".format(it / 100.0) } ?: ""
+
+/** Product numbers compare without leading zeros: "0663" is "663". */
+fun normalizeProductNumber(value: String): String =
+    value.trim().uppercase().trimStart('0').ifBlank { if (value.isBlank()) "" else "0" }
+
+/**
+ * Chain-level store key: every Costco location shares "COSTCO", so product
+ * numbers match chain-wide but never across chains. Unknown stores key on
+ * their full normalized name.
+ */
+fun storeChainKey(store: String): String {
+    val upper = store.uppercase()
+    val chains = listOf(
+        "COSTCO", "WALMART", "METRO", "LOBLAWS", "NO FRILLS", "FRESHCO",
+        "SOBEYS", "FOOD BASICS", "REAL CANADIAN SUPERSTORE", "ZEHRS",
+        "FORTINOS", "SHOPPERS DRUG MART", "CANADIAN TIRE", "DOLLARAMA",
+        "GIANT TIGER", "FARM BOY", "SAFEWAY", "SAVE-ON-FOODS", "IGA",
+        "PROVIGO", "MAXI", "SUPER C", "ADONIS",
+    )
+    return chains.firstOrNull { upper.contains(it) } ?: normalizeKey(store)
+}

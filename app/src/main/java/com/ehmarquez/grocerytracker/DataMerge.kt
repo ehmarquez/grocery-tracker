@@ -52,12 +52,15 @@ fun mergeReceipts(existing: List<Receipt>, imported: List<Receipt>): ReceiptMerg
 }
 
 fun mergeAliases(existing: List<ProductAlias>, imported: List<ProductAlias>): AliasMergeResult {
-    val knownKeys = existing.map { it.storeKey to it.rawKey }.toMutableSet()
+    fun keyOf(alias: ProductAlias) =
+        Triple(alias.storeKey, alias.rawKey, normalizeProductNumber(alias.productNumber))
+    val knownKeys = existing.map { keyOf(it) }.toMutableSet()
     val merged = existing.toMutableList()
     var added = 0
     for (alias in imported) {
-        if (alias.storeKey.isBlank() || alias.rawKey.isBlank() || alias.productName.isBlank()) continue
-        val key = alias.storeKey to alias.rawKey
+        if (alias.storeKey.isBlank() || alias.productName.isBlank()) continue
+        if (alias.rawKey.isBlank() && alias.productNumber.isBlank()) continue
+        val key = keyOf(alias)
         if (key in knownKeys) continue
         knownKeys += key
         merged += alias

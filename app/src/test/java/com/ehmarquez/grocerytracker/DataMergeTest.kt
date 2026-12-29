@@ -103,4 +103,17 @@ class DataMergeTest {
         assertEquals(1, result.added)
         assertEquals(listOf("Pet Supplies", "Garden"), result.categories)
     }
+    @Test
+    fun aliasesWithDifferentProductNumbersBothMerge() {
+        val existing = listOf(
+            ProductAlias("COSTCO", "WOOLITE DARK", "Woolite Dark", Categories.HOUSEHOLD, "4094722")
+        )
+        val imported = listOf(
+            ProductAlias("COSTCO", "WOOLITE DARK", "Woolite", Categories.HOUSEHOLD, "4094722"),
+            ProductAlias("COSTCO", "WOOLITE DARK", "Woolite Dark 2", Categories.HOUSEHOLD, "5555555"),
+        )
+        val result = mergeAliases(existing, imported)
+        assertEquals(1, result.added)
+        assertEquals(2, result.aliases.size)
+    }
 }
