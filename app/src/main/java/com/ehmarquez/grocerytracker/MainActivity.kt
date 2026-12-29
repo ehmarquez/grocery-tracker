@@ -952,7 +952,7 @@ fun ReceiptReviewScreen(
                             val line = parseMoneyToCents(item.grossTotal)
                             if (qty != null && qty > 0 && line != null && item.unit == "lb") {
                                 Text(
-                                    Regular history compares in kg: " +
+                                    "Regular history compares in kg: " + +
                                         "${formatMoney(Math.round(line / qty * LineItem.LB_PER_KG))} / kg",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
