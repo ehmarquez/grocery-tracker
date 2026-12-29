@@ -612,13 +612,15 @@ private class ItemDraft(
     quantity: String,
     unit: String,
     grossTotal: String,
-    val lowConfidence: Boolean,
+    lowConfidence: Boolean,
     unitPrice: String = "",
     productNumber: String = "",
     discount: String = "",
     finalTotal: String = grossTotal,
+    originalProductName: String = productName,
 ) {
-    val originalProductName: String = productName
+    val originalProductName: String = originalProductName
+    var lowConfidence by mutableStateOf(lowConfidence)
     var rawName by mutableStateOf(rawName)
     var productName by mutableStateOf(productName)
     var productNumber by mutableStateOf(productNumber)
@@ -635,6 +637,33 @@ private class ItemDraft(
     var finalTotal by mutableStateOf(finalTotal)
     /** Gross price per one [unit] (e.g. $/lb or $/kg), synced with gross total. */
     var unitPrice by mutableStateOf(unitPrice)
+
+    /** Exact copy for merge-undo snapshots. */
+    fun copyDraft(): ItemDraft = ItemDraft(
+        id = id,
+        rawName = rawName,
+        productName = productName,
+        category = category,
+        quantity = quantity,
+        unit = unit,
+        grossTotal = grossTotal,
+        lowConfidence = lowConfidence,
+        unitPrice = unitPrice,
+        productNumber = productNumber,
+        discount = discount,
+        finalTotal = finalTotal,
+        originalProductName = originalProductName,
+    ).also {
+        it.applyToExisting = applyToExisting
+        it.applyToFuture = applyToFuture
+    }
+
+    /** Field fingerprint, to detect edits after a merge. */
+    fun signature(): String = listOf(
+        rawName, productName, productNumber, category, quantity, unit,
+        unitPrice, grossTotal, discount, finalTotal,
+        applyToExisting.toString(), applyToFuture.toString(),
+    ).joinToString("|")
 
     /** Recompute final from gross and discount after either changes. */
     fun syncFinal() {
@@ -703,6 +732,151 @@ fun ReceiptReviewScreen(
     val tax = parseMoneyToCents(taxText) ?: 0L
     val total = parseMoneyToCents(totalText)
     val diff = total?.let { it - (itemsTotal + tax) }
+
+    // Duplicate-line merging: same product number + same unit. Nothing
+    // merges automatically; the later row offers a merge into the earliest
+    // matching row, with a preview, extra confirmation when the rows differ,
+    // and an undo snapshot. "Keep separate" dismisses that row's offer.
+    val dismissedDuplicates = remember { mutableStateListOf<String>() }
+    var mergeUndoSnapshot by remember { mutableStateOf<List<ItemDraft>?>(null) }
+    var mergeUndoLabel by remember { mutableStateOf("") }
+    var mergeUndoTargetId by remember { mutableStateOf<String?>(null) }
+    var mergeUndoTargetSignature by remember { mutableStateOf<String?>(null) }
+    var pendingMerge by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingUndoConfirm by remember { mutableStateOf(false) }
+
+    fun draftGross(item: ItemDraft): Long? =
+        parseMoneyToCents(item.grossTotal)
+            ?: parseMoneyToCents(item.finalTotal)?.plus(parseMoneyToCents(item.discount) ?: 0L)
+    fun draftFinal(item: ItemDraft): Long? =
+        parseMoneyToCents(item.finalTotal)
+            ?: draftGross(item)?.minus(parseMoneyToCents(item.discount) ?: 0L)
+    fun draftUnitPrice(item: ItemDraft): Long? {
+        parseMoneyToCents(item.unitPrice)?.let { return it }
+        val qty = item.quantity.toDoubleOrNull() ?: return null
+        val gross = draftGross(item) ?: return null
+        return if (qty > 0) Math.round(gross / qty) else null
+    }
+    fun duplicateTargetIndex(index: Int): Int? {
+        val item = items[index]
+        val number = normalizeProductNumber(item.productNumber)
+        if (number.isBlank()) return null
+        if ((item.quantity.toDoubleOrNull() ?: 0.0) <= 0.0) return null
+        if (draftGross(item) == null || draftFinal(item) == null) return null
+        return items.indices.firstOrNull { i ->
+            i < index &&
+                normalizeProductNumber(items[i].productNumber) == number &&
+                items[i].unit == item.unit &&
+                (items[i].quantity.toDoubleOrNull() ?: 0.0) > 0.0 &&
+                draftGross(items[i]) != null && draftFinal(items[i]) != null
+        }
+    }
+    fun mergeDifferences(target: ItemDraft, duplicate: ItemDraft): List<String> {
+        val differences = mutableListOf<String>()
+        if (!target.productName.trim().equals(duplicate.productName.trim(), ignoreCase = true)) {
+            differences += "product name (\"${target.productName}\" vs \"${duplicate.productName}\")"
+        }
+        if (target.category != duplicate.category) {
+            differences += "category (${target.category} vs ${duplicate.category})"
+        }
+        val targetPrice = draftUnitPrice(target)
+        val duplicatePrice = draftUnitPrice(duplicate)
+        if (targetPrice != null && duplicatePrice != null && targetPrice != duplicatePrice) {
+            differences += "regular unit price (${formatMoney(targetPrice)} vs " +
+                "${formatMoney(duplicatePrice)} per ${target.unit}; merged price is the average)"
+        }
+        return differences
+    }
+    fun performMerge(targetId: String, duplicateId: String) {
+        val targetIndex = items.indexOfFirst { it.id == targetId }
+        val duplicateIndex = items.indexOfFirst { it.id == duplicateId }
+        if (targetIndex < 0 || duplicateIndex < 0 || targetIndex == duplicateIndex) return
+        val target = items[targetIndex]
+        val duplicate = items[duplicateIndex]
+        val targetQty = target.quantity.toDoubleOrNull() ?: return
+        val duplicateQty = duplicate.quantity.toDoubleOrNull() ?: return
+        val targetGross = draftGross(target) ?: return
+        val duplicateGross = draftGross(duplicate) ?: return
+        val targetFinal = draftFinal(target) ?: return
+        val duplicateFinal = draftFinal(duplicate) ?: return
+        mergeUndoSnapshot = items.map { it.copyDraft() }
+        val mergedQty = targetQty + duplicateQty
+        val mergedGross = targetGross + duplicateGross
+        val mergedFinal = targetFinal + duplicateFinal
+        val mergedDiscount = mergedGross - mergedFinal
+        target.quantity = trimNumberInput(mergedQty)
+        target.grossTotal = centsToInput(mergedGross)
+        target.discount = if (mergedDiscount != 0L) centsToInput(mergedDiscount) else ""
+        target.finalTotal = centsToInput(mergedFinal)
+        target.unitPrice = if (mergedQty > 0) {
+            centsToInput(Math.round(mergedGross / mergedQty))
+        } else ""
+        target.lowConfidence = target.lowConfidence || duplicate.lowConfidence
+        target.applyToExisting = target.applyToExisting || duplicate.applyToExisting
+        target.applyToFuture = target.applyToFuture || duplicate.applyToFuture
+        items.removeAt(duplicateIndex)
+        mergeUndoLabel = "Merged duplicate into Item ${targetIndex + 1} " +
+            "(${target.productName.ifBlank { target.rawName }}): qty ${trimNumberInput(mergedQty)}, " +
+            "final ${formatMoney(mergedFinal)}."
+        mergeUndoTargetId = target.id
+        mergeUndoTargetSignature = target.signature()
+        pendingMerge = null
+    }
+    fun performUndoMerge() {
+        val snapshot = mergeUndoSnapshot ?: return
+        items.clear()
+        items.addAll(snapshot)
+        mergeUndoSnapshot = null
+        mergeUndoLabel = ""
+        mergeUndoTargetId = null
+        mergeUndoTargetSignature = null
+        pendingUndoConfirm = false
+    }
+
+    pendingMerge?.let { (targetId, duplicateId) ->
+        val target = items.firstOrNull { it.id == targetId }
+        val duplicate = items.firstOrNull { it.id == duplicateId }
+        if (target != null && duplicate != null) {
+            val differences = mergeDifferences(target, duplicate)
+            AlertDialog(
+                onDismissRequest = { pendingMerge = null },
+                title = { Text("Merge duplicate lines?") },
+                text = {
+                    Text(
+                        "These lines share product # ${target.productNumber} but differ in " +
+                            differences.joinToString("; ") +
+                            ". The merged row keeps \"${target.productName}\" / ${target.category} " +
+                            "and sums quantity, gross, discount, and final paid. " +
+                            "The duplicate row is removed; Undo can restore both rows before saving."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { performMerge(targetId, duplicateId) }) { Text("Merge") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingMerge = null }) { Text("Keep separate") }
+                },
+            )
+        }
+    }
+    if (pendingUndoConfirm) {
+        AlertDialog(
+            onDismissRequest = { pendingUndoConfirm = false },
+            title = { Text("Undo merge?") },
+            text = {
+                Text(
+                    "You edited the merged row after merging. Undo restores both original " +
+                        "rows and also reverts that edit."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { performUndoMerge() }) { Text("Undo merge") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUndoConfirm = false }) { Text("Keep merged") }
+            },
+        )
+    }
 
     Scaffold { padding ->
         LazyColumn(
@@ -800,6 +974,35 @@ fun ReceiptReviewScreen(
                         "Quantity + unit make $/kg comparisons honest.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (mergeUndoSnapshot != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        ),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                        ) {
+                            Text(
+                                mergeUndoLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                val target = items.firstOrNull { it.id == mergeUndoTargetId }
+                                if (target != null && mergeUndoTargetSignature != null &&
+                                    target.signature() != mergeUndoTargetSignature
+                                ) {
+                                    pendingUndoConfirm = true
+                                } else {
+                                    performUndoMerge()
+                                }
+                            }) { Text("Undo") }
+                        }
+                    }
+                }
             }
 
             itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
@@ -978,6 +1181,51 @@ fun ReceiptReviewScreen(
                                     "Remember for all future items read in as this product (any store)",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                            }
+                            val targetIndex = duplicateTargetIndex(index)
+                            val dismissKey = item.id + "|" +
+                                normalizeProductNumber(item.productNumber) + "|" + item.unit
+                            if (targetIndex != null && dismissKey !in dismissedDuplicates) {
+                                val target = items[targetIndex]
+                                val mergedQty = (target.quantity.toDoubleOrNull() ?: 0.0) +
+                                    (item.quantity.toDoubleOrNull() ?: 0.0)
+                                val mergedGross = (draftGross(target) ?: 0L) + (draftGross(item) ?: 0L)
+                                val mergedFinal = (draftFinal(target) ?: 0L) + (draftFinal(item) ?: 0L)
+                                val differences = mergeDifferences(target, item)
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "Same product # ${item.productNumber} as Item ${targetIndex + 1} " +
+                                                "(${target.productName.ifBlank { target.rawName }} · ${target.category}). " +
+                                                "Merge preview: qty ${target.quantity} → ${trimNumberInput(mergedQty)} ${item.unit}, " +
+                                                "gross ${formatMoney(mergedGross)}, final ${formatMoney(mergedFinal)}." +
+                                                if (differences.isNotEmpty()) {
+                                                    " Rows differ in " + differences.joinToString("; ") + "."
+                                                } else "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = {
+                                                if (differences.isEmpty()) {
+                                                    performMerge(target.id, item.id)
+                                                } else {
+                                                    pendingMerge = target.id to item.id
+                                                }
+                                            }) { Text("Merge into Item ${targetIndex + 1}") }
+                                            OutlinedButton(onClick = {
+                                                dismissedDuplicates.add(dismissKey)
+                                            }) { Text("Keep separate") }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

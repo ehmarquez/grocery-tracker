@@ -137,3 +137,25 @@ fun mergeCategories(existing: List<String>, imported: List<String>): CategoryMer
     }
     return CategoryMergeResult(merged, added)
 }
+
+/**
+ * Merge a duplicate receipt line into the earlier line for the same product.
+ * The target keeps its identity (raw/product name, category, product number,
+ * unit); quantity, gross, discount, and final paid all sum, and the regular
+ * unit price becomes gross / quantity (the blended average when the two
+ * lines were priced differently).
+ */
+fun mergeDuplicateItems(target: LineItem, duplicate: LineItem): LineItem {
+    val quantity = target.quantity + duplicate.quantity
+    val gross = target.grossCents + duplicate.grossCents
+    val discount = target.discountCents + duplicate.discountCents
+    val final = target.finalCents + duplicate.finalCents
+    return target.copy(
+        quantity = quantity,
+        unitPriceCents = if (quantity > 0.0) Math.round(gross / quantity) else null,
+        lineTotalCents = final,
+        lowConfidence = target.lowConfidence || duplicate.lowConfidence,
+        grossLineTotalCents = gross,
+        discountCents = discount,
+    )
+}

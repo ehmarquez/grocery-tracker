@@ -49,6 +49,13 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
   fold into that item instead of becoming separate Discount rows;
   unlinked discounts stay as negative rows so totals reconcile.
   Dashboard, category, and store totals use final paid.
+- **Duplicate lines.** When two lines on one receipt share a product
+  number and unit, the review screen offers to merge the later line into
+  the earlier one (quantity, gross, discount, and final sum; the duplicate
+  row is removed). Nothing merges automatically: the offer shows a
+  preview, asks for confirmation when the rows differ in name, category,
+  or unit price, can be dismissed with Keep separate, and can be undone
+  before saving.
 - **Product price history**: search "chicken" for every purchase, latest /
   lowest / average unit price, best store so far, and a unit-price chart.
   History defaults to **regular price**, with a Sale price toggle showing
