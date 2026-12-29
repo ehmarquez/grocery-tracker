@@ -176,7 +176,18 @@ fun GroceryApp(repository: GroceryRepository) {
             }
             recognizer.process(image)
                 .addOnSuccessListener { result ->
-                    texts += result.text
+                    // Plain OCR text loses column alignment (item names and
+                    // prices arrive as separate blocks), so rebuild rows
+                    // from fragment positions; fall back to plain text if
+                    // ML Kit gave no bounding boxes.
+                    val fragments = result.textBlocks.flatMap { block ->
+                        block.lines.mapNotNull { line ->
+                            line.boundingBox?.let { box ->
+                                OcrFragment(line.text, box.left, box.top, box.right, box.bottom)
+                            }
+                        }
+                    }
+                    texts += OcrLayout.reconstruct(fragments).ifBlank { result.text }
                     process(index + 1)
                 }
                 .addOnFailureListener { e ->

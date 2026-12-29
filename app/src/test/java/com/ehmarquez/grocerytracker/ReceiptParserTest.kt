@@ -169,6 +169,64 @@ class ReceiptParserTest {
     }
 
     @Test
+    fun parsesRealCostcoReceiptWithTrailingMinusDiscounts() {
+        // Transcribed from a real Windsor Costco receipt (member number
+        // omitted): SKU numbers, tax-code H, coupon references with
+        // trailing-minus discounts, Bottom of Basket markers, duplicates.
+        val receipt = ReceiptParser.parse(
+            """
+            COSTCO WHOLESALE
+            Windsor #534
+            4094722 WOOLITE DARK 23.99 H
+            1704012 WELCH'S 60CT 15.99 H
+            1060161 COMPOST BAG 12.89 H
+            4788 LAC FREE 2% 5.79
+            4788 LAC FREE 2% 5.79
+            4788 LAC FREE 2% 5.79
+            137959 COFFEE BEANS 23.99
+            0000390243 / 137959 5.00-
+            Bottom of Basket
+            580517 **KS TOWEL** 25.99 H
+            1472271 HOYA RAMEN 9.99
+            BOB Count 2
+            1150701 NUTELLA 18.99
+            4094722 WOOLITE DARK 23.99 H
+            1739550 SKINNYPOP 7.99 H
+            1739550 SKINNYPOP 7.99 H
+            57554 BLUEBERRIES 12.99
+            0000395892 / 57554 3.00-
+            1562 TRILLIUMLEAF 5.99
+            0000395542 / 1562 1.50-
+            104848 KS LS BACON 23.99
+            1975373 KS STRAWPRES 11.99
+            1843112 KS FRZ MEDIU 19.99 H
+            2417309 POWERWASH 16.49 H
+            0000390205 / 2417309 3.50- H
+            663 GRAY 5DZN 18.99
+            1853751 OXICLEAN MAX 24.99 H
+            0000390154 / 1853751 5.00- H
+            106707 BRIOCHE BUN 6.99
+            106707 BRIOCHE BUN 6.99
+            31101 SIDE RIBS 24.30
+            SUBTOTAL 344.87
+            TAX 22.33
+            TOTAL 367.20
+            """.trimIndent()
+        )
+
+        assertEquals("Costco", receipt.store)
+        assertEquals(34487L, receipt.subtotalCents)
+        assertEquals(2233L, receipt.taxCents)
+        assertEquals(36720L, receipt.totalCents)
+        assertEquals(29, receipt.items.size)
+        val discounts = receipt.items.filter { it.productName == "Discount" }
+        assertEquals(5, discounts.size)
+        assertEquals(-1800L, discounts.sumOf { it.lineTotalCents })
+        assertEquals(24, receipt.items.count { it.productName != "Discount" })
+        assertEquals(0L, receipt.reconciliationDiffCents)
+    }
+
+    @Test
     fun unknownItemsAreFlaggedForReview() {
         val receipt = ReceiptParser.parse("Some Store\nMYSTERY THING 9.99\nTOTAL 9.99")
         assertNotNull(receipt.items.singleOrNull())

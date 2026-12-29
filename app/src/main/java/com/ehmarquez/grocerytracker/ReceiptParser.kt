@@ -14,8 +14,10 @@ import java.util.Locale
  */
 object ReceiptParser {
 
+    // Amount at end of line, optionally followed by a tax-code letter and/or
+    // a trailing minus (Costco prints discounts as "5.00-" or "3.50- H").
     private val amountAtEnd = Regex(
-        """(-?\(?\$?\d{1,3}(?:,\d{3})*\.\d{2}\)?|-?\$?\d+\.\d{2})\s*[A-Z]?\s*$"""
+        """(-?\(?\$?\d{1,3}(?:,\d{3})*\.\d{2}\)?|-?\$?\d+\.\d{2})(?:\s*-\s*[A-Z]?|\s*[A-Z]?\s*-?)\s*$"""
     )
     private val weightDetail = Regex(
         """(\d+(?:\.\d+)?)\s*(kg|g|lb|lbs|l|ml)\s*@\s*\$?(\d+(?:\.\d{1,2})?)\s*(?:/\s*(kg|lb|l))?""",
@@ -42,6 +44,7 @@ object ReceiptParser {
         "POINTS", "ITEMS SOLD", "TOTAL ITEMS", "APPROVED", "AUTH",
         "TRANSACTION", "REGISTER", "CASHIER", "STORE #", "GST/HST #",
         "HST #", "TAX INVOICE", "RECEIPT #", "ORDER #",
+        "BOTTOM OF BASKET", "BOB COUNT",
     )
 
     fun parse(
@@ -97,8 +100,16 @@ object ReceiptParser {
             if (qtyDetail.matches(line)) continue
 
             val amountMatch = amountAtEnd.find(line) ?: continue
-            val amount = parseMoneyToCents(amountMatch.value.trim().trimEnd { it.isLetter() })
-                ?: continue
+            // Strip the tax-code letter; a trailing minus means negative.
+            val amountText = amountMatch.value.trim()
+                .replace(Regex("""(?<=\d)\s*-\s*[A-Z]?$"""), "-")
+                .trimEnd { it.isLetter() || it.isWhitespace() }
+            val parsedAmount = parseMoneyToCents(amountText) ?: continue
+            val amount = if (amountText.endsWith("-")) {
+                -kotlin.math.abs(parsedAmount)
+            } else {
+                parsedAmount
+            }
             val namePart = line.substring(0, amountMatch.range.first).trim()
                 .trim('-', '*', '#', ' ')
             val nameUpper = namePart.uppercase(Locale.CANADA)
@@ -109,7 +120,10 @@ object ReceiptParser {
                 isTotalLine(nameUpper) -> total = amount
                 summaryWords.any { nameUpper.contains(it) } -> Unit // skip summary/payment lines
                 namePart.isBlank() -> Unit
-                isDiscountLine(nameUpper) -> {
+                isDiscountLine(nameUpper) ||
+                    // Costco coupon references are just numbers around a
+                    // slash ("0000390243 / 137959") with a negative amount.
+                    (amount < 0 && namePart.count { it.isLetter() } == 0) -> {
                     items += LineItem(
                         rawName = cleanName(namePart),
                         productName = "Discount",

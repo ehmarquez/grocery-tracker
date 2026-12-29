@@ -10,8 +10,9 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
 ## What it does
 
 - **Scan or import receipt photos.** On-device ML Kit OCR reads one or more
-  images (multi-photo import handles long Costco receipts). Nothing leaves
-  the phone.
+  images (multi-photo import handles long Costco receipts). Rows are rebuilt
+  from OCR fragment positions so the price column aligns with item names.
+  Nothing leaves the phone.
 - **Review before saving.** OCR is a draft, never a silent save. The review
   screen shows every parsed item, highlights low-confidence rows, and checks
   that items + tax reconcile with the printed receipt total.
@@ -68,6 +69,7 @@ app/src/main/java/com/ehmarquez/grocerytracker/
   MainActivity.kt    App shell, Add screen, OCR flow, receipt review/edit
   Screens.kt         Dashboard, receipts, items, product detail, charts
   ReceiptParser.kt   OCR text -> draft receipt (pure Kotlin, unit-tested)
+  OcrLayout.kt       OCR fragments -> aligned receipt rows (unit-tested)
   Models.kt          Receipt / LineItem / categories / money helpers
   Repository.kt      Local JSON persistence, CSV/JSON export, backup parsing
   DataMerge.kt       Import merge rules (pure Kotlin, unit-tested)
