@@ -52,7 +52,8 @@ Native Kotlin + Jetpack Compose. No account, no server, no cloud OCR.
 - **Duplicate lines.** When two lines on one receipt share a product
   number and unit, the review screen offers to merge the later line into
   the earlier one (quantity, gross, discount, and final sum; the duplicate
-  row is removed). Nothing merges automatically: the offer shows a
+  row is removed). If the later line is a discount line, quantity and
+  gross stay unchanged and only the target's discount and final update. Nothing merges automatically: the offer shows a
   preview, asks for confirmation when the rows differ in name, category,
   or unit price, can be dismissed with Keep separate, and can be undone
   before saving.

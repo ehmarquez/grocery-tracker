@@ -134,4 +134,26 @@ class DataMergeTest {
         assertEquals(2399L, merged.unitPriceCents)
         assertEquals("4094722", merged.productNumber)
     }
+
+    @Test
+    fun discountLineMergeKeepsQuantityAndGross() {
+        val target = LineItem(
+            rawName = "WOOLITE DARK", productName = "Woolite Dark",
+            category = Categories.HOUSEHOLD, quantity = 1.0, unit = "each",
+            unitPriceCents = 2399, lineTotalCents = 2399,
+            productNumber = "4094722", grossLineTotalCents = 2399, discountCents = 0,
+        )
+        val discountLine = LineItem(
+            rawName = "0000390243 / 4094722", productName = "Discount",
+            category = Categories.OTHER, quantity = 1.0, unit = "each",
+            unitPriceCents = -500, lineTotalCents = -500,
+            productNumber = "4094722", grossLineTotalCents = -500, discountCents = 0,
+        )
+        val merged = mergeDuplicateItems(target, discountLine)
+        assertEquals(1.0, merged.quantity, 0.0)
+        assertEquals(2399L, merged.grossCents)
+        assertEquals(500L, merged.discountCents)
+        assertEquals(1899L, merged.finalCents)
+        assertEquals(2399L, merged.unitPriceCents)
+    }
 }

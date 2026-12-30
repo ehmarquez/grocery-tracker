@@ -777,7 +777,17 @@ fun ReceiptReviewScreen(
                 draftGross(items[i]) != null && draftFinal(items[i]) != null
         }
     }
+    fun isDiscountDraft(item: ItemDraft): Boolean =
+        item.productName.trim().equals("Discount", ignoreCase = true) ||
+            (draftFinal(item) ?: 0L) < 0L || (draftGross(item) ?: 0L) < 0L
+    fun discountAmount(item: ItemDraft): Long {
+        val final = draftFinal(item) ?: 0L
+        return if (final < 0L) -final
+            else ((draftGross(item) ?: 0L) - final).coerceAtLeast(0L)
+    }
     fun mergeDifferences(target: ItemDraft, duplicate: ItemDraft): List<String> {
+        // A discount line has no product/category/price of its own to differ.
+        if (isDiscountDraft(duplicate)) return emptyList()
         val differences = mutableListOf<String>()
         if (!target.productName.trim().equals(duplicate.productName.trim(), ignoreCase = true)) {
             differences += "product name (\"${target.productName}\" vs \"${duplicate.productName}\")"
@@ -806,9 +816,14 @@ fun ReceiptReviewScreen(
         val targetFinal = draftFinal(target) ?: return
         val duplicateFinal = draftFinal(duplicate) ?: return
         mergeUndoSnapshot = items.map { it.copyDraft() }
-        val mergedQty = targetQty + duplicateQty
-        val mergedGross = targetGross + duplicateGross
-        val mergedFinal = targetFinal + duplicateFinal
+        // Discount line: not another unit — qty/gross/unit price stay,
+        // only the target discount (and final) update.
+        val discountMerge = isDiscountDraft(duplicate)
+        val mergedQty = if (discountMerge) targetQty else targetQty + duplicateQty
+        val mergedGross = if (discountMerge) targetGross else targetGross + duplicateGross
+        val mergedFinal = if (discountMerge) {
+            targetGross - ((targetGross - targetFinal) + discountAmount(duplicate))
+        } else targetFinal + duplicateFinal
         val mergedDiscount = mergedGross - mergedFinal
         target.quantity = trimNumberInput(mergedQty)
         target.grossTotal = centsToInput(mergedGross)
@@ -1277,10 +1292,17 @@ fun ReceiptReviewScreen(
                                 normalizeProductNumber(item.productNumber) + "|" + item.unit
                             if (targetIndex != null && dismissKey !in dismissedDuplicates) {
                                 val target = items[targetIndex]
+                                val discountMerge = isDiscountDraft(item)
                                 val mergedQty = (target.quantity.toDoubleOrNull() ?: 0.0) +
-                                    (item.quantity.toDoubleOrNull() ?: 0.0)
-                                val mergedGross = (draftGross(target) ?: 0L) + (draftGross(item) ?: 0L)
-                                val mergedFinal = (draftFinal(target) ?: 0L) + (draftFinal(item) ?: 0L)
+                                    if (discountMerge) 0.0
+                                    else (item.quantity.toDoubleOrNull() ?: 0.0)
+                                val mergedGross = (draftGross(target) ?: 0L) +
+                                    if (discountMerge) 0L else (draftGross(item) ?: 0L)
+                                val mergedFinal = if (discountMerge) {
+                                    (draftGross(target) ?: 0L) -
+                                        (((draftGross(target) ?: 0L) - (draftFinal(target) ?: 0L)) +
+                                            discountAmount(item))
+                                } else (draftFinal(target) ?: 0L) + (draftFinal(item) ?: 0L)
                                 val differences = mergeDifferences(target, item)
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1295,7 +1317,14 @@ fun ReceiptReviewScreen(
                                         Text(
                                             "Same product # ${item.productNumber} as Item ${targetIndex + 1} " +
                                                 "(${target.productName.ifBlank { target.rawName }} · ${target.category}). " +
-                                                "Merge preview: qty ${target.quantity} → ${trimNumberInput(mergedQty)} ${item.unit}, " +
+                                                (if (discountMerge) {
+                                                    "This line is a discount: merge preview: qty stays " +
+                                                        "${target.quantity} ${item.unit}, discount +" +
+                                                        "${formatMoney(discountAmount(item))}, "
+                                                } else {
+                                                    "Merge preview: qty ${target.quantity} → " +
+                                                        "${trimNumberInput(mergedQty)} ${item.unit}, "
+                                                }) +
                                                 "gross ${formatMoney(mergedGross)}, final ${formatMoney(mergedFinal)}." +
                                                 if (differences.isNotEmpty()) {
                                                     " Rows differ — review before merging."

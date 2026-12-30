@@ -146,6 +146,20 @@ fun mergeCategories(existing: List<String>, imported: List<String>): CategoryMer
  * lines were priced differently).
  */
 fun mergeDuplicateItems(target: LineItem, duplicate: LineItem): LineItem {
+    // A discount line merging into its product is not another unit bought:
+    // quantity and gross stay, only the discount (and final) change.
+    val duplicateIsDiscount = duplicate.productName.equals("Discount", ignoreCase = true) ||
+        duplicate.finalCents < 0 || duplicate.grossCents < 0
+    if (duplicateIsDiscount) {
+        val amount = if (duplicate.finalCents < 0) -duplicate.finalCents
+            else duplicate.discountCents
+        val discount = target.discountCents + amount
+        return target.copy(
+            lineTotalCents = target.grossCents - discount,
+            lowConfidence = target.lowConfidence || duplicate.lowConfidence,
+            discountCents = discount,
+        )
+    }
     val quantity = target.quantity + duplicate.quantity
     val gross = target.grossCents + duplicate.grossCents
     val discount = target.discountCents + duplicate.discountCents
