@@ -12,7 +12,9 @@ android {
         applicationId 'com.ehmarquez.grocerytracker'
         minSdk 26
         targetSdk 35
-        versionCode 1
+        // CI builds use the Actions run number so versionCode always
+        // increases; local builds fall back to 1.
+        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
         versionName '0.1.0'
     }
 
@@ -67,4 +69,12 @@ dependencies {
     implementation 'com.google.mlkit:text-recognition:16.0.1'
 
     testImplementation 'junit:junit:4.13.2'
+}
+
+// Name the APK after the app, version and CI build number, e.g.
+// GroceryTracker-0.1.0-build17-debug.apk, instead of app-debug.apk.
+android.applicationVariants.all { variant ->
+    variant.outputs.all { output ->
+        output.outputFileName = "GroceryTracker-${variant.versionName}-build${variant.versionCode}-${variant.buildType.name}.apk"
+    }
 }
