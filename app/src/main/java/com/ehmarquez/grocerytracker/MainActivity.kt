@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1463,24 +1465,31 @@ fun SuggestionField(
     suggestions: List<String>,
     onValueChange: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val matches = suggestions.filter {
+    // Inline scrolling chips, not a dropdown popup: a popup steals focus
+    // on every keystroke and closes the keyboard while typing.
+    val matches = if (value.isBlank()) emptyList() else suggestions.filter {
         it.contains(value, ignoreCase = true) && !it.equals(value, ignoreCase = true)
     }.take(6)
-    Box {
+    Column {
         OutlinedTextField(
             value = value,
-            onValueChange = { onValueChange(it); expanded = true },
+            onValueChange = onValueChange,
             label = { Text(label) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        DropdownMenu(expanded = expanded && matches.isNotEmpty(), onDismissRequest = { expanded = false }) {
-            matches.forEach { suggestion ->
-                DropdownMenuItem(
-                    text = { Text(suggestion) },
-                    onClick = { onValueChange(suggestion); expanded = false },
-                )
+        if (matches.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(matches) { suggestion ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onValueChange(suggestion) },
+                        label = { Text(suggestion) },
+                    )
+                }
             }
         }
     }
