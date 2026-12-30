@@ -8,10 +8,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -837,18 +841,102 @@ fun ReceiptReviewScreen(
         val target = items.firstOrNull { it.id == targetId }
         val duplicate = items.firstOrNull { it.id == duplicateId }
         if (target != null && duplicate != null) {
-            val differences = mergeDifferences(target, duplicate)
+            val targetQty = target.quantity.toDoubleOrNull() ?: 0.0
+            val duplicateQty = duplicate.quantity.toDoubleOrNull() ?: 0.0
+            val targetGross = draftGross(target) ?: 0L
+            val duplicateGross = draftGross(duplicate) ?: 0L
+            val targetFinal = draftFinal(target) ?: 0L
+            val duplicateFinal = draftFinal(duplicate) ?: 0L
+            val targetDiscount = targetGross - targetFinal
+            val duplicateDiscount = duplicateGross - duplicateFinal
+            val targetPrice = draftUnitPrice(target)
+            val duplicatePrice = draftUnitPrice(duplicate)
+            val nameDiffers = !target.productName.trim()
+                .equals(duplicate.productName.trim(), ignoreCase = true)
+            val categoryDiffers = target.category != duplicate.category
+            val priceDiffers = targetPrice != null && duplicatePrice != null &&
+                targetPrice != duplicatePrice
             AlertDialog(
                 onDismissRequest = { pendingMerge = null },
                 title = { Text("Merge duplicate lines?") },
                 text = {
-                    Text(
-                        "These lines share product # ${target.productNumber} but differ in " +
-                            differences.joinToString("; ") +
-                            ". The merged row keeps \"${target.productName}\" / ${target.category} " +
-                            "and sums quantity, gross, discount, and final paid. " +
-                            "The duplicate row is removed; Undo can restore both rows before saving."
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Same product #${target.productNumber} · earlier row is kept",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        MergeDiffRow("Product") {
+                            MergeValue(target.productName.ifBlank { target.rawName }, nameDiffers)
+                            if (nameDiffers) {
+                                Text(" ← ")
+                                MergeValue(
+                                    duplicate.productName.ifBlank { duplicate.rawName }, true
+                                )
+                            }
+                        }
+                        MergeDiffRow("Category") {
+                            MergeValue(target.category, categoryDiffers)
+                            if (categoryDiffers) {
+                                Text(" ← ")
+                                MergeValue(duplicate.category, true)
+                            }
+                        }
+                        MergeDiffRow("Unit price") {
+                            if (priceDiffers) {
+                                MergeValue(
+                                    "${formatMoney(targetPrice!!)}/${target.unit}", true
+                                )
+                                Text(" ← ")
+                                MergeValue(
+                                    "${formatMoney(duplicatePrice!!)}/${duplicate.unit}", true
+                                )
+                            } else {
+                                Text(
+                                    (targetPrice?.let { "${formatMoney(it)}/${target.unit}" }
+                                        ?: "—") + " · same"
+                                )
+                            }
+                        }
+                        MergeDiffRow("Quantity") {
+                            Text(
+                                "${trimNumberInput(targetQty)} + " +
+                                    "${trimNumberInput(duplicateQty)} → " +
+                                    "${trimNumberInput(targetQty + duplicateQty)} ${target.unit}",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        MergeDiffRow("Gross") {
+                            Text(
+                                "${formatMoney(targetGross)} + ${formatMoney(duplicateGross)}" +
+                                    " → ${formatMoney(targetGross + duplicateGross)}"
+                            )
+                        }
+                        if (targetDiscount != 0L || duplicateDiscount != 0L) {
+                            MergeDiffRow("Discount") {
+                                Text(
+                                    "${formatMoney(targetDiscount)} + " +
+                                        "${formatMoney(duplicateDiscount)} → " +
+                                        formatMoney(targetDiscount + duplicateDiscount)
+                                )
+                            }
+                        }
+                        MergeDiffRow("Final paid") {
+                            Text(
+                                "${formatMoney(targetFinal)} + ${formatMoney(duplicateFinal)}" +
+                                    " → ${formatMoney(targetFinal + duplicateFinal)}",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Merged row keeps the values on the left. " +
+                                "Undo can restore both rows before saving.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = { performMerge(targetId, duplicateId) }) { Text("Merge") }
@@ -1208,7 +1296,7 @@ fun ReceiptReviewScreen(
                                                 "Merge preview: qty ${target.quantity} → ${trimNumberInput(mergedQty)} ${item.unit}, " +
                                                 "gross ${formatMoney(mergedGross)}, final ${formatMoney(mergedFinal)}." +
                                                 if (differences.isNotEmpty()) {
-                                                    " Rows differ in " + differences.joinToString("; ") + "."
+                                                    " Rows differ — review before merging."
                                                 } else "",
                                             style = MaterialTheme.typography.bodySmall,
                                         )
@@ -1329,6 +1417,43 @@ fun ReceiptReviewScreen(
             }
         }
     }
+}
+
+
+/** One labelled row in the compact merge-diff list. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MergeDiffRow(label: String, content: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            label,
+            modifier = Modifier.size(width = 84.dp, height = 20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(modifier = Modifier.weight(1f)) { content() }
+    }
+}
+
+/** A merge-diff value; highlighted when it differs from the other row. */
+@Composable
+private fun MergeValue(value: String, highlighted: Boolean) {
+    Text(
+        value,
+        modifier = if (highlighted) {
+            Modifier
+                .background(
+                    MaterialTheme.colorScheme.tertiaryContainer,
+                    RoundedCornerShape(4.dp),
+                )
+                .padding(horizontal = 5.dp, vertical = 1.dp)
+        } else Modifier,
+        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+    )
 }
 
 @Composable
