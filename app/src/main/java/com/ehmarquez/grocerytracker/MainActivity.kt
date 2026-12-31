@@ -1113,11 +1113,7 @@ fun ReceiptReviewScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     .height(stripHeightDp.dp)
             ) {
-                ReceiptThumbnail(
-                    draft.imagePaths.first(),
-                    Modifier.fillMaxSize(),
-                    onClick = { viewerIndex = 0 },
-                )
+                PinnedPhotoStrip(draft.imagePaths.first()) { viewerIndex = 0 }
                 IconButton(
                     onClick = { viewerIndex = 0 },
                     modifier = Modifier.align(Alignment.TopEnd)
@@ -1728,6 +1724,54 @@ fun ReceiptThumbnail(path: String, modifier: Modifier = Modifier, onClick: (() -
         Box(modifier = clickModifier, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.ReceiptLong, contentDescription = "Receipt photo unavailable")
         }
+    }
+}
+
+/** Pinned strip photo: drag to pan through the receipt, pinch to zoom,
+ *  tap (or the expand button) for full-screen. */
+@Composable
+fun PinnedPhotoStrip(path: String, onExpand: () -> Unit) {
+    val bitmap = remember(path) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 1024) sample *= 2
+            BitmapFactory.decodeFile(
+                path, BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        }.getOrNull()
+    }
+    var scale by remember(path) { mutableStateOf(1f) }
+    var offsetX by remember(path) { mutableStateOf(0f) }
+    var offsetY by remember(path) { mutableStateOf(0f) }
+    val transformState = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 5f)
+        offsetX += pan.x
+        offsetY += pan.y
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Receipt photo, drag to pan, tap for full-screen",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale, scaleY = scale,
+                    translationX = offsetX, translationY = offsetY,
+                )
+                .transformable(transformState)
+                .pointerInput(path) {
+                    detectTapGestures(
+                        onTap = { onExpand() },
+                        onDoubleTap = {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        },
+                    )
+                },
+        )
+    } else {
+        ReceiptThumbnail(path, Modifier.fillMaxSize(), onClick = onExpand)
     }
 }
 
