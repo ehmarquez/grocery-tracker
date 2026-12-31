@@ -520,6 +520,8 @@ fun ReceiptDetailScreen(
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var showRaw by remember { mutableStateOf(false) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    viewerIndex?.let { ReceiptPhotoViewer(receipt.imagePaths, it) { viewerIndex = null } }
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -572,7 +574,9 @@ fun ReceiptDetailScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    receipt.imagePaths.forEach { path -> ReceiptThumbnail(path, Modifier.size(180.dp)) }
+                    receipt.imagePaths.forEachIndexed { idx, path ->
+                        ReceiptThumbnail(path, Modifier.size(180.dp)) { viewerIndex = idx }
+                    }
                 }
             }
         }

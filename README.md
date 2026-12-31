@@ -126,3 +126,4 @@ the new key needs one uninstall of the old version.
 - Shopping list with last-known prices and estimated total.
 - Price alerts when a staple jumps.
 - Optional household sync (would need a backend + accounts).
+- Review/edit: pinned receipt-photo strip (starts on, drag to resize, toggle in title), tap photo for full-screen pinch-zoom viewer, sticky save bar with reconciliation, jump chips to sections/flagged rows, collapsible item cards (flagged rows start expanded). Android back navigates within the app (draft → detail → Dashboard) instead of exiting.

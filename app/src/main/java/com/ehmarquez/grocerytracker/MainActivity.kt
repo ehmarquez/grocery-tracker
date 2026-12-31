@@ -4,10 +4,16 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -27,12 +33,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
@@ -71,17 +80,23 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -133,6 +148,21 @@ fun GroceryApp(repository: GroceryRepository) {
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<GroceryRepository.Data?>(null) }
+
+    // Android back gesture/button navigates within the app instead of
+    // exiting: close the draft first, then detail screens, then back to
+    // Dashboard. On Dashboard with nothing open, back exits as usual.
+    BackHandler(
+        enabled = draft != null || selectedReceiptId != null ||
+            selectedProduct != null || tab != Tab.Dashboard
+    ) {
+        when {
+            draft != null -> { draft = null; banner = null }
+            selectedReceiptId != null -> selectedReceiptId = null
+            selectedProduct != null -> selectedProduct = null
+            else -> tab = Tab.Dashboard
+        }
+    }
 
     fun persist(newData: GroceryRepository.Data) {
         data = newData
@@ -750,6 +780,65 @@ fun ReceiptReviewScreen(
     var mergeUndoTargetSignature by remember { mutableStateOf<String?>(null) }
     var pendingMerge by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingUndoConfirm by remember { mutableStateOf(false) }
+    // Photo viewing: pinned strip starts ON; tap opens full-screen viewer.
+    var photoPinned by remember { mutableStateOf(true) }
+    var stripHeightDp by remember { mutableStateOf(150f) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // Collapsible item cards: flagged rows start expanded.
+    val expandedIds = remember {
+        mutableStateListOf<String>().apply {
+            addAll(items.filter { it.lowConfidence }.map { it.id })
+        }
+    }
+    fun attemptSave() {
+        val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
+        val parsedPairs = items.mapNotNull { item ->
+            val discount = parseMoneyToCents(item.discount) ?: 0L
+            val gross = parseMoneyToCents(item.grossTotal)
+                ?: parseMoneyToCents(item.finalTotal)?.plus(discount)
+                ?: return@mapNotNull null
+            val final = parseMoneyToCents(item.finalTotal) ?: (gross - discount)
+            val raw = item.rawName.trim()
+            val product = item.productName.trim().ifBlank {
+                if (raw.isBlank()) return@mapNotNull null
+                ReceiptParser.canonicalProductName(raw)
+            }
+            val lineItem = LineItem(
+                id = item.id, rawName = raw.ifBlank { product },
+                productName = product,
+                category = item.category.ifBlank { Categories.OTHER },
+                quantity = item.quantity.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
+                unit = item.unit,
+                unitPriceCents = parseMoneyToCents(item.unitPrice),
+                lineTotalCents = final, lowConfidence = false,
+                productNumber = item.productNumber.trim(),
+                grossLineTotalCents = gross, discountCents = gross - final,
+            )
+            val override = if (item.applyToExisting || item.applyToFuture) {
+                ProductOverride(item.originalProductName, product, lineItem.category,
+                    item.applyToExisting, item.applyToFuture)
+            } else null
+            lineItem to override
+        }
+        val parsedItems = parsedPairs.map { it.first }
+        when {
+            date == null -> error = "Enter the date as yyyy-mm-dd."
+            parsedItems.isEmpty() ->
+                error = "Add at least one item with a name and a gross or final total."
+            else -> onSave(
+                draft.copy(
+                    store = store.trim().ifBlank { "Unknown store" }, date = date,
+                    subtotalCents = parseMoneyToCents(subtotalText),
+                    taxCents = parseMoneyToCents(taxText),
+                    totalCents = total ?: (parsedItems.sumOf { it.lineTotalCents } + tax),
+                    items = parsedItems,
+                ),
+                parsedPairs.mapNotNull { it.second },
+            )
+        }
+    }
 
     fun draftGross(item: ItemDraft): Long? =
         parseMoneyToCents(item.grossTotal)
@@ -983,9 +1072,77 @@ fun ReceiptReviewScreen(
         )
     }
 
-    Scaffold { padding ->
+    viewerIndex?.let { start ->
+        ReceiptPhotoViewer(draft.imagePaths, start) { viewerIndex = null }
+    }
+    // LazyColumn indices for jump chips.
+    val photoRowIndex = if (!photoPinned && draft.imagePaths.isNotEmpty()) 1 else -1
+    val storeIndex = if (photoRowIndex >= 0) 2 else 1
+    val itemsHeaderIndex = storeIndex + 1
+    val firstItemIndex = itemsHeaderIndex + 1
+    Scaffold(
+        bottomBar = {
+            Surface(shadowElevation = 8.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        when {
+                            total == null -> "Items ${formatMoney(itemsTotal)} + tax ${formatMoney(tax)}"
+                            diff == 0L -> "= ${formatMoney(total)} ✓ reconciles"
+                            else -> "Off by ${formatMoney(diff!!)}"
+                        },
+                        color = if (diff != null && diff != 0L)
+                            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = { attemptSave() }) {
+                        Icon(Icons.Filled.Save, contentDescription = null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("Save receipt")
+                    }
+                }
+            }
+        }
+    ) { padding ->
+      Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        if (photoPinned && draft.imagePaths.isNotEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    .height(stripHeightDp.dp)
+            ) {
+                ReceiptThumbnail(
+                    draft.imagePaths.first(),
+                    Modifier.fillMaxSize(),
+                    onClick = { viewerIndex = 0 },
+                )
+                IconButton(
+                    onClick = { viewerIndex = 0 },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp)),
+                ) { Icon(Icons.Filled.Fullscreen, contentDescription = "View photo full-screen") }
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth().height(18.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { _, drag ->
+                            stripHeightDp = (stripHeightDp + drag / density)
+                                .coerceIn(80f, 380f)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(width = 48.dp, height = 4.dp)
+                        .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp))
+                )
+            }
+        }
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
@@ -997,7 +1154,47 @@ fun ReceiptReviewScreen(
                         if (isNew) "Review receipt" else "Edit receipt",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (draft.imagePaths.isNotEmpty()) {
+                        FilterChip(
+                            selected = photoPinned,
+                            onClick = { photoPinned = !photoPinned },
+                            label = { Text(if (photoPinned) "Photo pinned" else "Photo off") },
+                        )
+                    }
+                }
+                // Jump chips: sections and flagged rows without scrolling.
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                ) {
+                    item {
+                        FilterChip(selected = false, onClick = {
+                            scope.launch { listState.animateScrollToItem(storeIndex) }
+                        }, label = { Text("Store & totals") })
+                    }
+                    itemsIndexed(items) { idx, it ->
+                        if (it.lowConfidence) {
+                            FilterChip(selected = false, onClick = {
+                                if (it.id !in expandedIds) expandedIds.add(it.id)
+                                scope.launch {
+                                    listState.animateScrollToItem(firstItemIndex + idx)
+                                }
+                            }, label = { Text("⚠ Item ${idx + 1}") })
+                        }
+                    }
+                    item {
+                        FilterChip(selected = false, onClick = {
+                            scope.launch { listState.animateScrollToItem(itemsHeaderIndex) }
+                        }, label = { Text("Items 1–${items.size}") })
+                    }
+                    if (draft.imagePaths.isNotEmpty()) {
+                        item {
+                            FilterChip(selected = false, onClick = { viewerIndex = 0 },
+                                label = { Text("Photo") })
+                        }
+                    }
                 }
                 banner?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 error?.let {
@@ -1005,10 +1202,12 @@ fun ReceiptReviewScreen(
                 }
             }
 
-            if (draft.imagePaths.isNotEmpty()) {
+            if (!photoPinned && draft.imagePaths.isNotEmpty()) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        draft.imagePaths.forEach { path -> ReceiptThumbnail(path, Modifier.size(96.dp)) }
+                        draft.imagePaths.forEachIndexed { idx, path ->
+                            ReceiptThumbnail(path, Modifier.size(96.dp)) { viewerIndex = idx }
+                        }
                     }
                 }
             }
@@ -1119,16 +1318,31 @@ fun ReceiptReviewScreen(
                         } else CardDefaults.cardColors(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            val expanded = item.id in expandedIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (expanded) expandedIds.remove(item.id)
+                                    else expandedIds.add(item.id)
+                                },
+                            ) {
                                 Text(
-                                    "Item ${index + 1}" + if (item.lowConfidence) " · check this row" else "",
+                                    "Item ${index + 1} · " +
+                                        item.productName.ifBlank { item.rawName } +
+                                        (parseMoneyToCents(item.finalTotal)
+                                            ?.let { " · ${formatMoney(it)}" } ?: "") +
+                                        if (item.lowConfidence) " · check this row" else "",
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                Text(if (expanded) "▾" else "▸")
                                 IconButton(onClick = { items.removeAt(index) }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Remove item")
                                 }
                             }
+                            if (expanded) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = item.rawName,
@@ -1346,6 +1560,7 @@ fun ReceiptReviewScreen(
                                     }
                                 }
                             }
+                            } // expanded
                         }
                     }
                 }
@@ -1354,12 +1569,12 @@ fun ReceiptReviewScreen(
             item {
                 OutlinedButton(
                     onClick = {
-                        items.add(
-                            ItemDraft(
-                                java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER,
-                                "1", "each", "", false,
-                            )
+                        val newItem = ItemDraft(
+                            java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER,
+                            "1", "each", "", false,
                         )
+                        items.add(newItem)
+                        expandedIds.add(newItem.id)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1380,73 +1595,8 @@ fun ReceiptReviewScreen(
                 }
             }
 
-            item {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = {
-                        val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
-                        val parsedPairs = items.mapNotNull { item ->
-                            val discount = parseMoneyToCents(item.discount) ?: 0L
-                            val gross = parseMoneyToCents(item.grossTotal)
-                                ?: parseMoneyToCents(item.finalTotal)?.plus(discount)
-                                ?: return@mapNotNull null
-                            val final = parseMoneyToCents(item.finalTotal) ?: (gross - discount)
-                            val raw = item.rawName.trim()
-                            val product = item.productName.trim().ifBlank {
-                                if (raw.isBlank()) return@mapNotNull null
-                                ReceiptParser.canonicalProductName(raw)
-                            }
-                            val lineItem = LineItem(
-                                id = item.id,
-                                rawName = raw.ifBlank { product },
-                                productName = product,
-                                category = item.category.ifBlank { Categories.OTHER },
-                                quantity = item.quantity.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0,
-                                unit = item.unit,
-                                unitPriceCents = parseMoneyToCents(item.unitPrice),
-                                lineTotalCents = final,
-                                lowConfidence = false,
-                                productNumber = item.productNumber.trim(),
-                                grossLineTotalCents = gross,
-                                discountCents = gross - final,
-                            )
-                            val override = if (item.applyToExisting || item.applyToFuture) {
-                                ProductOverride(
-                                    originalProductName = item.originalProductName,
-                                    productName = product,
-                                    category = lineItem.category,
-                                    applyToExisting = item.applyToExisting,
-                                    applyToFuture = item.applyToFuture,
-                                )
-                            } else null
-                            lineItem to override
-                        }
-                        val parsedItems = parsedPairs.map { it.first }
-                        val overrides = parsedPairs.mapNotNull { it.second }
-                        when {
-                            date == null -> error = "Enter the date as yyyy-mm-dd."
-                            parsedItems.isEmpty() -> error = "Add at least one item with a name and a gross or final total."
-                            else -> onSave(
-                                draft.copy(
-                                    store = store.trim().ifBlank { "Unknown store" },
-                                    date = date,
-                                    subtotalCents = parseMoneyToCents(subtotalText),
-                                    taxCents = parseMoneyToCents(taxText),
-                                    totalCents = total ?: (parsedItems.sumOf { it.lineTotalCents } + tax),
-                                    items = parsedItems,
-                                ),
-                                overrides,
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null)
-                    Spacer(Modifier.size(8.dp))
-                    Text("Save receipt")
-                }
-            }
         }
+      }
     }
 }
 
@@ -1559,23 +1709,103 @@ fun DropdownField(
 }
 
 @Composable
-fun ReceiptThumbnail(path: String, modifier: Modifier = Modifier) {
+fun ReceiptThumbnail(path: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val bitmap = remember(path) {
         runCatching {
             val options = BitmapFactory.Options().apply { inSampleSize = 4 }
             BitmapFactory.decodeFile(path, options)
         }.getOrNull()
     }
+    val clickModifier = if (onClick != null) modifier.clickable { onClick() } else modifier
     if (bitmap != null) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = "Receipt photo",
-            modifier = modifier,
+            modifier = clickModifier,
             contentScale = ContentScale.Crop,
         )
     } else {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Box(modifier = clickModifier, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.ReceiptLong, contentDescription = "Receipt photo unavailable")
+        }
+    }
+}
+
+/** Full-screen receipt photo: pinch zoom, drag pan, double-tap toggle,
+ *  prev/next for multi-photo receipts. Back or ✕ closes. */
+@Composable
+fun ReceiptPhotoViewer(paths: List<String>, startIndex: Int, onClose: () -> Unit) {
+    var index by remember { mutableStateOf(startIndex.coerceIn(0, paths.lastIndex)) }
+    BackHandler { onClose() }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            val path = paths[index]
+            val bitmap = remember(path) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= 1024 &&
+                        bounds.outHeight / (sample * 2) >= 1024
+                    ) sample *= 2
+                    BitmapFactory.decodeFile(
+                        path, BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                }.getOrNull()
+            }
+            var scale by remember(path) { mutableStateOf(1f) }
+            var offsetX by remember(path) { mutableStateOf(0f) }
+            var offsetY by remember(path) { mutableStateOf(0f) }
+            val transformState = rememberTransformableState { zoom, pan, _ ->
+                scale = (scale * zoom).coerceIn(1f, 6f)
+                if (scale > 1f) { offsetX += pan.x; offsetY += pan.y }
+                else { offsetX = 0f; offsetY = 0f }
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Receipt photo ${index + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale, scaleY = scale,
+                            translationX = offsetX, translationY = offsetY,
+                        )
+                        .transformable(transformState)
+                        .pointerInput(path) {
+                            detectTapGestures(onDoubleTap = {
+                                if (scale > 1f) { scale = 1f; offsetX = 0f; offsetY = 0f }
+                                else scale = 2.5f
+                            })
+                        },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+                Text(
+                    "Photo ${index + 1} of ${paths.size}",
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                if (paths.size > 1) {
+                    TextButton(onClick = { if (index > 0) index-- }, enabled = index > 0) {
+                        Text("‹ Prev", color = Color.White)
+                    }
+                    TextButton(
+                        onClick = { if (index < paths.lastIndex) index++ },
+                        enabled = index < paths.lastIndex,
+                    ) { Text("Next ›", color = Color.White) }
+                }
+            }
         }
     }
 }
