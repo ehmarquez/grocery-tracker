@@ -569,75 +569,6 @@ fun ReceiptsScreen(
         ReceiptSort.Items -> filtered.sortedByDescending { it.items.size }
     }
 
-    if (showManage) {
-        val allProducts = data.receipts.flatMap { it.items }
-            .map { it.productName }.filter { it.isNotBlank() && it != "Discount" }
-            .distinct().sorted()
-        var selected by remember { mutableStateOf(setOf<String>()) }
-        var targetName by remember { mutableStateOf("") }
-        var targetCategory by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showManage = false },
-            title = { Text("Merge / rename products") },
-            text = {
-                Column {
-                    Text(
-                        "Select products to merge into one name. " +
-                            "Purchases, corrections and rules are rewritten.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    LazyColumn(modifier = Modifier.height(220.dp)) {
-                        items(allProducts) { name ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = name in selected,
-                                    onCheckedChange = { checked ->
-                                        selected = if (checked) selected + name else selected - name
-                                        if (targetName.isBlank() && checked) targetName = name
-                                    },
-                                )
-                                Text(name)
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = targetName, onValueChange = { targetName = it },
-                        label = { Text("Merged product name") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = targetCategory == null,
-                            onClick = { targetCategory = null },
-                            label = { Text("Keep categories") },
-                        )
-                        Categories.defaults.forEach { category ->
-                            FilterChip(
-                                selected = targetCategory == category,
-                                onClick = { targetCategory = category },
-                                label = { Text(category) },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = selected.isNotEmpty() && targetName.isNotBlank(),
-                    onClick = {
-                        onManageProducts(selected, targetName.trim(), targetCategory)
-                        showManage = false
-                    },
-                ) { Text("Merge ${selected.size} product(s)") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showManage = false }) { Text("Cancel") }
-            },
-        )
-    }
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             OutlinedTextField(
@@ -921,6 +852,75 @@ fun ItemsScreen(
         ItemSort.PriceChange -> summaries.sortedByDescending { it.changePct ?: Double.NEGATIVE_INFINITY }
     }
 
+    if (showManage) {
+        val allProducts = data.receipts.flatMap { it.items }
+            .map { it.productName }.filter { it.isNotBlank() && it != "Discount" }
+            .distinct().sorted()
+        var selected by remember { mutableStateOf(setOf<String>()) }
+        var targetName by remember { mutableStateOf("") }
+        var targetCategory by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showManage = false },
+            title = { Text("Merge / rename products") },
+            text = {
+                Column {
+                    Text(
+                        "Select products to merge into one name. " +
+                            "Purchases, corrections and rules are rewritten.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LazyColumn(modifier = Modifier.height(220.dp)) {
+                        items(allProducts) { name ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = name in selected,
+                                    onCheckedChange = { checked ->
+                                        selected = if (checked) selected + name else selected - name
+                                        if (targetName.isBlank() && checked) targetName = name
+                                    },
+                                )
+                                Text(name)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = targetName, onValueChange = { targetName = it },
+                        label = { Text("Merged product name") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = targetCategory == null,
+                            onClick = { targetCategory = null },
+                            label = { Text("Keep categories") },
+                        )
+                        Categories.defaults.forEach { category ->
+                            FilterChip(
+                                selected = targetCategory == category,
+                                onClick = { targetCategory = category },
+                                label = { Text(category) },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selected.isNotEmpty() && targetName.isNotBlank(),
+                    onClick = {
+                        onManageProducts(selected, targetName.trim(), targetCategory)
+                        showManage = false
+                    },
+                ) { Text("Merge ${selected.size} product(s)") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManage = false }) { Text("Cancel") }
+            },
+        )
+    }
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             OutlinedTextField(

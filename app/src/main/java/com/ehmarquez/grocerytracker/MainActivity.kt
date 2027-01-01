@@ -1955,7 +1955,6 @@ private fun MergeValue(value: String, highlighted: Boolean) {
     )
 }
 
-@Composable
 /** Money field: tap selects all; typing bare digits 2399 becomes 23.99. */
 @Composable
 fun MoneyField(
