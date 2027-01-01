@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -571,6 +572,75 @@ fun ReceiptsScreen(
         ReceiptSort.Items -> filtered.sortedByDescending { it.items.size }
     }
 
+    if (showManage) {
+        val allProducts = data.receipts.flatMap { it.items }
+            .map { it.productName }.filter { it.isNotBlank() && it != "Discount" }
+            .distinct().sorted()
+        var selected by remember { mutableStateOf(setOf<String>()) }
+        var targetName by remember { mutableStateOf("") }
+        var targetCategory by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showManage = false },
+            title = { Text("Merge / rename products") },
+            text = {
+                Column {
+                    Text(
+                        "Select products to merge into one name. " +
+                            "Purchases, corrections and rules are rewritten.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LazyColumn(modifier = Modifier.height(220.dp)) {
+                        items(allProducts) { name ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = name in selected,
+                                    onCheckedChange = { checked ->
+                                        selected = if (checked) selected + name else selected - name
+                                        if (targetName.isBlank() && checked) targetName = name
+                                    },
+                                )
+                                Text(name)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = targetName, onValueChange = { targetName = it },
+                        label = { Text("Merged product name") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = targetCategory == null,
+                            onClick = { targetCategory = null },
+                            label = { Text("Keep categories") },
+                        )
+                        Categories.defaults.forEach { category ->
+                            FilterChip(
+                                selected = targetCategory == category,
+                                onClick = { targetCategory = category },
+                                label = { Text(category) },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selected.isNotEmpty() && targetName.isNotBlank(),
+                    onClick = {
+                        onManageProducts(selected, targetName.trim(), targetCategory)
+                        showManage = false
+                    },
+                ) { Text("Merge ${selected.size} product(s)") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManage = false }) { Text("Cancel") }
+            },
+        )
+    }
     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             OutlinedTextField(
@@ -784,7 +854,11 @@ enum class ItemSort(val label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
+fun ItemsScreen(
+    data: GroceryRepository.Data,
+    onOpenProduct: (String) -> Unit,
+    onManageProducts: (Set<String>, String, String?) -> Unit = { _, _, _ -> },
+) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortName by rememberSaveable { mutableStateOf(ItemSort.Spend.name) }
     var sort: ItemSort
@@ -792,6 +866,7 @@ fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
         set(value) { sortName = value.name }
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showManage by remember { mutableStateOf(false) }
 
     val categories = data.receipts.flatMap { it.items }.map { it.category }.distinct().sorted()
     val stores = data.receipts.map { it.store.ifBlank { "Unknown store" } }.distinct().sorted()
@@ -860,6 +935,10 @@ fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
                 singleLine = true,
             )
             Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { showManage = true }) {
+                Text("Merge / rename products")
+            }
+            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

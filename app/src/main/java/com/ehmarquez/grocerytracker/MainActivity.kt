@@ -580,7 +580,41 @@ fun GroceryApp(repository: GroceryRepository) {
                                 onOpenReceipt = { selectedReceiptId = it; tab = Tab.Receipts },
                             )
                         } else {
-                            ItemsScreen(data = data, onOpenProduct = { selectedProduct = it })
+                            ItemsScreen(
+                                data = data,
+                                onOpenProduct = { selectedProduct = it },
+                                onManageProducts = { sources, target, category ->
+                                    persist(data.copy(
+                                        receipts = data.receipts.map { receipt ->
+                                            receipt.copy(items = receipt.items.map { item ->
+                                                if (item.productName in sources) {
+                                                    item.copy(
+                                                        productName = target,
+                                                        category = category ?: item.category,
+                                                    )
+                                                } else item
+                                            })
+                                        },
+                                        aliases = data.aliases.map { alias ->
+                                            if (alias.productName in sources) {
+                                                alias.copy(
+                                                    productName = target,
+                                                    category = category ?: alias.category,
+                                                )
+                                            } else alias
+                                        },
+                                        productRules = data.productRules.map { rule ->
+                                            if (rule.productName in sources) {
+                                                rule.copy(
+                                                    productName = target,
+                                                    category = category ?: rule.category,
+                                                )
+                                            } else rule
+                                        },
+                                    ))
+                                    banner = "Products merged into $target."
+                                },
+                            )
                         }
                     }
                     Tab.Add -> AddScreen(
