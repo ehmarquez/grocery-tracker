@@ -24,6 +24,7 @@ class GroceryRepository(private val context: Context) {
         val aliases: List<ProductAlias> = emptyList(),
         val customCategories: List<String> = emptyList(),
         val productRules: List<ProductRule> = emptyList(),
+        val trashedReceipts: List<Receipt> = emptyList(),
     )
 
     fun load(): Data {
@@ -141,6 +142,9 @@ class GroceryRepository(private val context: Context) {
             }
         })
         root.put("customCategories", JSONArray(data.customCategories))
+        root.put("trashedReceipts", JSONArray().apply {
+            data.trashedReceipts.forEach { put(encodeReceipt(it)) }
+        })
         root.put("productRules", JSONArray().apply {
             data.productRules.forEach {
                 put(JSONObject().apply {
@@ -252,6 +256,12 @@ class GroceryRepository(private val context: Context) {
                 category = r.optString("category", Categories.OTHER),
             )
         }
-        return Data(receipts, aliases, custom, rules)
+        val trashedJson = root.optJSONArray("trashedReceipts")
+        val trashed = if (trashedJson != null && trashedJson.length() > 0) {
+            val wrapper = JSONObject()
+            wrapper.put("receipts", trashedJson)
+            decode(wrapper).receipts
+        } else emptyList()
+        return Data(receipts, aliases, custom, rules, trashed)
     }
 }

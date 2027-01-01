@@ -553,10 +553,12 @@ fun GroceryApp(repository: GroceryRepository) {
                                 onBack = { selectedReceiptId = null },
                                 onEdit = { draftIsNew = false; draft = selected; banner = null },
                                 onDelete = {
-                                    selected.imagePaths.forEach { runCatching { File(it).delete() } }
-                                    persist(data.copy(receipts = data.receipts.filterNot { it.id == selected.id }))
+                                    persist(data.copy(
+                                        receipts = data.receipts.filterNot { it.id == selected.id },
+                                        trashedReceipts = data.trashedReceipts + selected,
+                                    ))
                                     selectedReceiptId = null
-                                    banner = "Receipt deleted."
+                                    banner = "Receipt moved to trash (Add tab to restore)."
                                 },
                                 onOpenProduct = { selectedProduct = it; tab = Tab.Items },
                             )
@@ -582,6 +584,20 @@ fun GroceryApp(repository: GroceryRepository) {
                         }
                     }
                     Tab.Add -> AddScreen(
+                        trashedReceipts = data.trashedReceipts,
+                        onRestoreReceipt = { receipt ->
+                            persist(data.copy(
+                                receipts = data.receipts + receipt,
+                                trashedReceipts = data.trashedReceipts.filterNot { it.id == receipt.id },
+                            ))
+                            banner = "Receipt restored."
+                        },
+                        onDeleteForever = { receipt ->
+                            receipt.imagePaths.forEach { runCatching { File(it).delete() } }
+                            persist(data.copy(
+                                trashedReceipts = data.trashedReceipts.filterNot { it.id == receipt.id }
+                            ))
+                        },
                         onScan = {
                             val file = File(repository.receiptsDir, "receipt_${System.currentTimeMillis()}.jpg")
                             pendingCameraFile = file
@@ -615,6 +631,9 @@ fun GroceryApp(repository: GroceryRepository) {
 
 @Composable
 fun AddScreen(
+    trashedReceipts: List<Receipt> = emptyList(),
+    onRestoreReceipt: (Receipt) -> Unit = {},
+    onDeleteForever: (Receipt) -> Unit = {},
     onScan: () -> Unit,
     onImport: () -> Unit,
     onManualReceipt: () -> Unit,
@@ -656,6 +675,21 @@ fun AddScreen(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+        if (trashedReceipts.isNotEmpty()) {
+            item {
+                Text("Trash", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                trashedReceipts.forEach { receipt ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${receipt.store} · ${receipt.date} · ${receipt.items.size} items",
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { onRestoreReceipt(receipt) }) { Text("Restore") }
+                        TextButton(onClick = { onDeleteForever(receipt) }) { Text("Delete forever") }
+                    }
+                }
+            }
         }
     }
 }
@@ -880,6 +914,7 @@ fun ReceiptReviewScreen(
     }
     var saveIssues by remember { mutableStateOf<List<Int>?>(null) }
     var duplicateWarning by remember { mutableStateOf<Receipt?>(null) }
+    var deletedItem by remember { mutableStateOf<Pair<Int, ItemDraft>?>(null) }
     fun doSave() {
         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
         val parsedPairs = items.mapNotNull { item ->
@@ -1102,6 +1137,22 @@ fun ReceiptReviewScreen(
             },
             dismissButton = {
                 TextButton(onClick = { duplicateWarning = null }) { Text("Keep editing") }
+            },
+        )
+    }
+    deletedItem?.let { (deletedIndex, deleted) ->
+        AlertDialog(
+            onDismissRequest = { deletedItem = null },
+            title = { Text("Item deleted") },
+            text = { Text("Item ${deletedIndex + 1} (${deleted.productName.ifBlank { deleted.rawName }}) was removed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    items.add(deletedIndex.coerceAtMost(items.size), deleted)
+                    deletedItem = null
+                }) { Text("Undo") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletedItem = null }) { Text("Keep deleted") }
             },
         )
     }
@@ -1507,7 +1558,7 @@ fun ReceiptReviewScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(if (expanded) "▾" else "▸")
-                                IconButton(onClick = { items.removeAt(index) }) {
+                                IconButton(onClick = { deletedItem = index to item; items.removeAt(index) }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Remove item")
                                 }
                             }
