@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,9 +93,15 @@ fun DashboardScreen(
     onOpenReceipt: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
-    var period by remember { mutableStateOf(Period.Month) }
+    var periodName by rememberSaveable { mutableStateOf(Period.Month.name) }
+    var period: Period
+        get() = Period.valueOf(periodName)
+        set(value) { periodName = value.name }
     // Anchor date inside the viewed period; ‹ › step it, label tap jumps.
-    var anchor by remember { mutableStateOf(LocalDate.now()) }
+    var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
+    var anchor: LocalDate
+        get() = LocalDate.ofEpochDay(anchorEpochDay)
+        set(value) { anchorEpochDay = value.toEpochDay() }
     var showPeriodPicker by remember { mutableStateOf(false) }
     val range = periodRange(period, anchor)
     val isCurrentPeriod = periodRange(period) == range
@@ -538,9 +545,12 @@ fun ReceiptsScreen(
     onOpenReceipt: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(ReceiptSort.Date) }
-    var storeFilter by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortName by rememberSaveable { mutableStateOf(ReceiptSort.Date.name) }
+    var sort: ReceiptSort
+        get() = ReceiptSort.valueOf(sortName)
+        set(value) { sortName = value.name }
+    var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val stores = data.receipts.map { it.store.ifBlank { "Unknown store" } }.distinct().sorted()
 
     val filtered = data.receipts.filter { receipt ->
@@ -775,10 +785,13 @@ enum class ItemSort(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ItemsScreen(data: GroceryRepository.Data, onOpenProduct: (String) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(ItemSort.Spend) }
-    var categoryFilter by remember { mutableStateOf<String?>(null) }
-    var storeFilter by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortName by rememberSaveable { mutableStateOf(ItemSort.Spend.name) }
+    var sort: ItemSort
+        get() = ItemSort.valueOf(sortName)
+        set(value) { sortName = value.name }
+    var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
     val categories = data.receipts.flatMap { it.items }.map { it.category }.distinct().sorted()
     val stores = data.receipts.map { it.store.ifBlank { "Unknown store" } }.distinct().sorted()
