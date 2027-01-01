@@ -395,6 +395,7 @@ fun GroceryApp(repository: GroceryRepository) {
                 banner = banner,
                 onCancel = { draft = null; banner = null; repository.clearDraft(); savedDraft = null },
                 onAutosave = { receipt -> repository.saveDraft(receipt, draftIsNew) },
+                existingReceipts = data.receipts,
                 onSave = { receipt, overrides -> saveReceipt(receipt, overrides) },
             )
         }
@@ -762,6 +763,7 @@ fun ReceiptReviewScreen(
     banner: String?,
     onCancel: () -> Unit,
     onAutosave: (Receipt) -> Unit = {},
+    existingReceipts: List<Receipt> = emptyList(),
     onSave: (Receipt, List<ProductOverride>) -> Unit,
 ) {
     var store by remember { mutableStateOf(draft.store) }
@@ -877,6 +879,7 @@ fun ReceiptReviewScreen(
         }
     }
     var saveIssues by remember { mutableStateOf<List<Int>?>(null) }
+    var duplicateWarning by remember { mutableStateOf<Receipt?>(null) }
     fun doSave() {
         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
         val parsedPairs = items.mapNotNull { item ->
@@ -1035,7 +1038,14 @@ fun ReceiptReviewScreen(
                 (parseMoneyToCents(item.grossTotal) == null &&
                     parseMoneyToCents(item.finalTotal) == null)
         }
-        if (incomplete.isNotEmpty()) saveIssues = incomplete else doSave()
+        if (incomplete.isNotEmpty()) { saveIssues = incomplete; return }
+        val duplicate = existingReceipts.firstOrNull { other ->
+            other.id != draft.id &&
+                storeChainKey(other.store) == storeChainKey(store) &&
+                other.date.toString() == dateText.trim() &&
+                total != null && other.totalCents == total
+        }
+        if (duplicate != null) duplicateWarning = duplicate else doSave()
     }
     saveIssues?.let { issues ->
         AlertDialog(
@@ -1071,6 +1081,27 @@ fun ReceiptReviewScreen(
                         Text("Save anyway")
                     }
                 }
+            },
+        )
+    }
+    duplicateWarning?.let { dup ->
+        AlertDialog(
+            onDismissRequest = { duplicateWarning = null },
+            title = { Text("Possible duplicate receipt") },
+            text = {
+                Text(
+                    "This looks like the ${dup.store} receipt from ${dup.date} " +
+                        "(${dup.totalCents?.let { formatMoney(it) } ?: ""}, " +
+                        "${dup.items.size} items) already saved."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { duplicateWarning = null; doSave() }) {
+                    Text("Save anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { duplicateWarning = null }) { Text("Keep editing") }
             },
         )
     }
