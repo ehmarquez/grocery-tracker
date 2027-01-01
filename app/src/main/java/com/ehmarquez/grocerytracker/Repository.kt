@@ -14,7 +14,7 @@ import java.time.LocalDate
  * The format is intentionally plain JSON so export/backup is the same file,
  * and a future move to Room/SQLite can import it without loss.
  */
-class GroceryRepository(context: Context) {
+class GroceryRepository(private val context: Context) {
 
     private val dataFile = File(context.filesDir, "grocery-data.json")
     val receiptsDir: File = File(context.filesDir, "receipts").apply { mkdirs() }
@@ -38,6 +38,26 @@ class GroceryRepository(context: Context) {
     }
 
     fun exportJson(data: Data): String = encode(data).toString(2)
+
+    private val draftFile = File(context.filesDir, "draft-receipt.json")
+    fun saveDraft(receipt: Receipt, isNew: Boolean) {
+        runCatching {
+            val root = JSONObject()
+            root.put("isNew", isNew)
+            root.put("receipt", encodeReceipt(receipt))
+            draftFile.writeText(root.toString())
+        }
+    }
+    fun loadDraft(): Pair<Receipt, Boolean>? {
+        if (!draftFile.exists()) return null
+        return runCatching {
+            val root = JSONObject(draftFile.readText())
+            val wrapper = JSONObject()
+            wrapper.put("receipts", JSONArray().put(root.getJSONObject("receipt")))
+            decode(wrapper).receipts.firstOrNull()?.let { it to root.optBoolean("isNew", true) }
+        }.getOrNull()
+    }
+    fun clearDraft() { runCatching { draftFile.delete() } }
 
     /**
      * Parse a JSON backup exported by this app (possibly on another device).

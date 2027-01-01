@@ -85,6 +85,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -154,6 +155,7 @@ fun GroceryApp(repository: GroceryRepository) {
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<GroceryRepository.Data?>(null) }
+    var savedDraft by remember { mutableStateOf(repository.loadDraft()) }
 
     // Android back gesture/button navigates within the app instead of
     // exiting: close the draft first, then detail screens, then back to
@@ -366,6 +368,7 @@ fun GroceryApp(repository: GroceryRepository) {
             )
         )
         draft = null
+        repository.clearDraft(); savedDraft = null
         selectedReceiptId = receipt.id
         tab = Tab.Receipts
         banner = if (updatedExisting > 0) {
@@ -386,7 +389,8 @@ fun GroceryApp(repository: GroceryRepository) {
                 knownProducts = data.receipts.flatMap { it.items }.map { it.productName }
                     .filter { it.isNotBlank() }.distinct().sorted(),
                 banner = banner,
-                onCancel = { draft = null; banner = null },
+                onCancel = { draft = null; banner = null; repository.clearDraft(); savedDraft = null },
+                onAutosave = { receipt -> repository.saveDraft(receipt, draftIsNew) },
                 onSave = { receipt, overrides -> saveReceipt(receipt, overrides) },
             )
         }
@@ -483,6 +487,30 @@ fun GroceryApp(repository: GroceryRepository) {
                 }
             }
 
+            if (savedDraft != null && draft == null) {
+                val (savedReceipt, savedIsNew) = savedDraft!!
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text("Resume unfinished receipt?", fontWeight = FontWeight.Bold)
+                        Text(
+                            "${savedReceipt.store.ifBlank { "Unknown store" }} · " +
+                                "${savedReceipt.items.size} item(s) · ${savedReceipt.date}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row {
+                            TextButton(onClick = {
+                                draftIsNew = savedIsNew; draft = savedReceipt; savedDraft = null
+                            }) { Text("Resume") }
+                            TextButton(onClick = {
+                                repository.clearDraft(); savedDraft = null
+                            }) { Text("Discard") }
+                        }
+                    }
+                }
+            }
             banner?.let { message ->
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -729,6 +757,7 @@ fun ReceiptReviewScreen(
     knownProducts: List<String>,
     banner: String?,
     onCancel: () -> Unit,
+    onAutosave: (Receipt) -> Unit = {},
     onSave: (Receipt, List<ProductOverride>) -> Unit,
 ) {
     var store by remember { mutableStateOf(draft.store) }
@@ -738,6 +767,7 @@ fun ReceiptReviewScreen(
     var totalText by remember { mutableStateOf(centsToInput(draft.totalCents)) }
     var showRaw by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val items = remember {
         mutableStateListOf<ItemDraft>().apply {
@@ -775,6 +805,49 @@ fun ReceiptReviewScreen(
     val tax = parseMoneyToCents(taxText) ?: 0L
     val total = parseMoneyToCents(totalText)
     val diff = total?.let { it - (itemsTotal + tax) }
+    // Autosave the in-progress draft so back/process death loses nothing.
+    SideEffect {
+        onAutosave(
+            draft.copy(
+                store = store,
+                date = runCatching { LocalDate.parse(dateText.trim()) }
+                    .getOrElse { draft.date },
+                subtotalCents = parseMoneyToCents(subtotalText),
+                taxCents = parseMoneyToCents(taxText),
+                totalCents = total,
+                items = items.map { item ->
+                    LineItem(
+                        id = item.id, rawName = item.rawName,
+                        productName = item.productName, category = item.category,
+                        quantity = item.quantity.toDoubleOrNull() ?: 1.0,
+                        unit = item.unit,
+                        unitPriceCents = parseMoneyToCents(item.unitPrice),
+                        lineTotalCents = parseMoneyToCents(item.finalTotal) ?: 0L,
+                        lowConfidence = item.lowConfidence,
+                        productNumber = item.productNumber,
+                        grossLineTotalCents = parseMoneyToCents(item.grossTotal),
+                        discountCents = parseMoneyToCents(item.discount) ?: 0L,
+                    )
+                },
+            )
+        )
+    }
+    BackHandler { showDiscardConfirm = true }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("Discard this draft?") },
+            text = { Text("Your edits are autosaved. Discarding removes the saved draft.") },
+            confirmButton = {
+                TextButton(onClick = { showDiscardConfirm = false; onCancel() }) {
+                    Text("Discard")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("Keep editing") }
+            },
+        )
+    }
 
     // Duplicate-line merging: same product number + same unit. Nothing
     // merges automatically; the later row offers a merge into the earliest
@@ -1172,7 +1245,7 @@ fun ReceiptReviewScreen(
         ) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
-                    IconButton(onClick = onCancel) {
+                    IconButton(onClick = { showDiscardConfirm = true }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Text(
