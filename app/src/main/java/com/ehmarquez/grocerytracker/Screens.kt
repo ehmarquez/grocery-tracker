@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,7 +93,27 @@ fun DashboardScreen(
     onAdd: () -> Unit,
 ) {
     var period by remember { mutableStateOf(Period.Month) }
-    val range = periodRange(period)
+    // Anchor date inside the viewed period; ‹ › step it, label tap jumps.
+    var anchor by remember { mutableStateOf(LocalDate.now()) }
+    var showPeriodPicker by remember { mutableStateOf(false) }
+    val range = periodRange(period, anchor)
+    val isCurrentPeriod = periodRange(period) == range
+    fun shiftPeriod(steps: Long) {
+        anchor = when (period) {
+            Period.Week -> anchor.plusWeeks(steps)
+            Period.Month -> anchor.plusMonths(steps)
+            Period.Year -> anchor.plusYears(steps)
+            Period.All -> anchor
+        }
+    }
+    val periodLabel = when (period) {
+        Period.Week -> "Week of ${range.first.format(shortDateFormat)}, ${range.first.year}"
+        Period.Month -> range.first.format(
+            DateTimeFormatter.ofPattern("MMMM yyyy", Locale.CANADA)
+        )
+        Period.Year -> range.first.year.toString()
+        Period.All -> "All recorded spending"
+    }
     val receipts = data.receipts.filter { it.date in range.first..range.second }
     val totalSpend = receipts.sumOf { it.spendCents }
     val itemsSpend = receipts.sumOf { it.itemsTotalCents }
@@ -122,6 +143,59 @@ fun DashboardScreen(
         .entries.sortedByDescending { it.value }
         .take(5)
 
+    if (showPeriodPicker) {
+        var pickerYear by remember { mutableStateOf(anchor.year) }
+        AlertDialog(
+            onDismissRequest = { showPeriodPicker = false },
+            title = { Text("Jump to period") },
+            text = {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        IconButton(onClick = { pickerYear-- }) { Text("‹") }
+                        Text(
+                            pickerYear.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { pickerYear++ },
+                            enabled = pickerYear < LocalDate.now().year,
+                        ) { Text("›") }
+                    }
+                    (1..12).chunked(3).forEach { months ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            months.forEach { month ->
+                                val ym = YearMonth.of(pickerYear, month)
+                                FilterChip(
+                                    selected = ym == YearMonth.from(anchor),
+                                    enabled = !ym.isAfter(YearMonth.now()),
+                                    onClick = {
+                                        anchor = ym.atDay(1)
+                                        showPeriodPicker = false
+                                    },
+                                    label = {
+                                        Text(ym.month.name.take(3).lowercase()
+                                            .replaceFirstChar { it.uppercase() })
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = {
+                        anchor = LocalDate.now(); showPeriodPicker = false
+                    }) { Text("Back to current ${period.label.lowercase()}") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPeriodPicker = false }) { Text("Close") }
+            },
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -136,14 +210,44 @@ fun DashboardScreen(
                     )
                 }
             }
-            Text(
-                when (period) {
-                    Period.All -> "All recorded spending"
-                    else -> "${range.first.format(dateFormat)} – ${range.second.format(dateFormat)}"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            if (period != Period.All) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    IconButton(onClick = { shiftPeriod(-1) }) {
+                        Text("‹", style = MaterialTheme.typography.headlineMedium)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .clickable { showPeriodPicker = true },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            periodLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "${range.first.format(dateFormat)} – " +
+                                "${range.second.format(dateFormat)} · tap to jump",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    IconButton(
+                        onClick = { shiftPeriod(1) },
+                        enabled = !isCurrentPeriod,
+                    ) {
+                        Text("›", style = MaterialTheme.typography.headlineMedium)
+                    }
+                }
+            } else {
+                Text(
+                    periodLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
 
         if (data.receipts.isEmpty()) {
