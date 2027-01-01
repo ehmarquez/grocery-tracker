@@ -876,7 +876,8 @@ fun ReceiptReviewScreen(
             addAll(items.filter { it.lowConfidence }.map { it.id })
         }
     }
-    fun attemptSave() {
+    var saveIssues by remember { mutableStateOf<List<Int>?>(null) }
+    fun doSave() {
         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
         val parsedPairs = items.mapNotNull { item ->
             val discount = parseMoneyToCents(item.discount) ?: 0L
@@ -1027,6 +1028,52 @@ fun ReceiptReviewScreen(
         pendingUndoConfirm = false
     }
 
+    fun attemptSave() {
+        val incomplete = items.indices.filter { i ->
+            val item = items[i]
+            (item.rawName.isBlank() && item.productName.isBlank()) ||
+                (parseMoneyToCents(item.grossTotal) == null &&
+                    parseMoneyToCents(item.finalTotal) == null)
+        }
+        if (incomplete.isNotEmpty()) saveIssues = incomplete else doSave()
+    }
+    saveIssues?.let { issues ->
+        AlertDialog(
+            onDismissRequest = { saveIssues = null },
+            title = { Text("${issues.size} incomplete row(s)") },
+            text = {
+                Text(
+                    issues.joinToString("\n") { i ->
+                        val item = items.getOrNull(i)
+                        "Item ${i + 1}: " + when {
+                            item == null -> "missing"
+                            item.rawName.isBlank() && item.productName.isBlank() -> "no name"
+                            else -> "no price"
+                        }
+                    } + "\n\nIncomplete rows would be dropped on save."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val first = issues.first()
+                    if (items[first].id !in expandedIds) expandedIds.add(items[first].id)
+                    saveIssues = null
+                    scope.launch { listState.animateScrollToItem((if (!photoPinned && draft.imagePaths.isNotEmpty()) 4 else 3) + first) }
+                }) { Text("Jump to Item ${issues.first() + 1}") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        issues.sortedDescending().forEach { items.removeAt(it) }
+                        saveIssues = null; doSave()
+                    }) { Text("Remove rows & save") }
+                    TextButton(onClick = { saveIssues = null; doSave() }) {
+                        Text("Save anyway")
+                    }
+                }
+            },
+        )
+    }
     pendingMerge?.let { (targetId, duplicateId) ->
         val target = items.firstOrNull { it.id == targetId }
         val duplicate = items.firstOrNull { it.id == duplicateId }
