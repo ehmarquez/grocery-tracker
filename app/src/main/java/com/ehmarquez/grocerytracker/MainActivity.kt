@@ -85,6 +85,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -158,8 +159,19 @@ fun GroceryApp(repository: GroceryRepository) {
     var banner by remember { mutableStateOf<String?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    val prefs = remember { context.getSharedPreferences("grocery-tracker", 0) }
+    var lastBackupMillis by remember {
+        mutableStateOf(prefs.getLong("lastBackupMillis", 0L))
+    }
     var pendingImport by remember { mutableStateOf<GroceryRepository.Data?>(null) }
     var savedDraft by remember { mutableStateOf(repository.loadDraft()) }
+    LaunchedEffect(Unit) {
+        if (repository.lastLoadWasCorrupt) {
+            banner = "Your saved data could not be read and was preserved as a " +
+                "corrupt-copy file. Import a backup to restore."
+        }
+    }
     var itemsPreset by remember { mutableStateOf<Pair<String?, String?>?>(null) }
 
     // Android back gesture/button navigates within the app instead of
@@ -282,10 +294,13 @@ fun GroceryApp(repository: GroceryRepository) {
         ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
         val content = pendingExport
-        pendingExport = null
-        if (uri != null && content != null) {
+        val bytes = pendingExportBytes
+        pendingExport = null; pendingExportBytes = null
+        if (uri != null && (content != null || bytes != null)) {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(bytes ?: content!!.toByteArray())
+                }
                 banner = "Export saved."
             }.onFailure { banner = "Export failed: ${it.message}" }
         }
@@ -296,10 +311,16 @@ fun GroceryApp(repository: GroceryRepository) {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val text = context.contentResolver.openInputStream(uri)?.use {
-                it.readBytes().toString(Charsets.UTF_8)
+            val bytes = context.contentResolver.openInputStream(uri)?.use {
+                it.readBytes()
             } ?: throw IllegalArgumentException("That file could not be read.")
-            pendingImport = repository.parseImport(text)
+            pendingImport = if (bytes.size > 2 && bytes[0] == 'P'.code.toByte() &&
+                bytes[1] == 'K'.code.toByte()
+            ) {
+                repository.parseImportZip(bytes)
+            } else {
+                repository.parseImport(bytes.toString(Charsets.UTF_8))
+            }
         }.onFailure { e ->
             banner = "Import failed: ${e.message ?: "that file could not be read."}"
         }
@@ -659,6 +680,13 @@ fun GroceryApp(repository: GroceryRepository) {
                             banner = null
                             draft = Receipt(items = listOf(LineItem()))
                         },
+                        lastBackupMillis = lastBackupMillis,
+                        onExportZip = {
+                            pendingExportBytes = repository.exportZip(data)
+                            lastBackupMillis = System.currentTimeMillis()
+                            prefs.edit().putLong("lastBackupMillis", lastBackupMillis).apply()
+                            exportLauncher.launch("grocery-tracker-backup.zip")
+                        },
                         onExportJson = {
                             pendingExport = repository.exportJson(data)
                             exportLauncher.launch("grocery-tracker-backup.json")
@@ -680,6 +708,8 @@ fun AddScreen(
     onImport: () -> Unit,
     onManualReceipt: () -> Unit,
     onQuickItem: () -> Unit,
+    lastBackupMillis: Long = 0L,
+    onExportZip: () -> Unit = {},
     onExportJson: () -> Unit,
     onImportJson: () -> Unit,
 ) {
@@ -704,10 +734,25 @@ fun AddScreen(
                 Text("Export JSON backup")
             }
             Spacer(Modifier.height(8.dp))
+            Button(onClick = onExportZip, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.FileDownload, contentDescription = null)
+                Spacer(Modifier.size(8.dp))
+                Text("Back up now (data + photos)")
+            }
+            Text(
+                when {
+                    lastBackupMillis == 0L -> "No backup yet — photos are only on this phone."
+                    System.currentTimeMillis() - lastBackupMillis > 30L * 24 * 3600 * 1000 ->
+                        "Last backup: ${(System.currentTimeMillis() - lastBackupMillis) / (24L * 3600 * 1000)} days ago — time for a new one."
+                    else -> "Last backup: ${java.time.Instant.ofEpochMilli(lastBackupMillis).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onImportJson, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.FileUpload, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
-                Text("Import JSON backup (merge)")
+                Text("Import backup (JSON or zip, merge)")
             }
             Text(
                 "Data is stored only on this phone. Export CSV from the top bar, or move data " +

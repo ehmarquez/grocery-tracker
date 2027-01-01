@@ -3,7 +3,12 @@ package com.ehmarquez.grocerytracker
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import java.time.LocalDate
 
 /**
@@ -27,12 +32,87 @@ class GroceryRepository(private val context: Context) {
         val trashedReceipts: List<Receipt> = emptyList(),
     )
 
+    var lastLoadWasCorrupt: Boolean = false
+        private set
+
     fun load(): Data {
         if (!dataFile.exists()) return Data()
-        return runCatching { decode(JSONObject(dataFile.readText())) }.getOrElse { Data() }
+        return runCatching { decode(JSONObject(dataFile.readText())) }.getOrElse {
+            // Preserve the corrupt file for recovery instead of silently
+            // presenting an empty database that the next save overwrites.
+            lastLoadWasCorrupt = true
+            runCatching {
+                dataFile.copyTo(
+                    File(dataFile.parentFile, "grocery-data.corrupt-${System.currentTimeMillis()}.json"),
+                    overwrite = false,
+                )
+            }
+            Data()
+        }
+    }
+
+    /** Zip backup: JSON data plus receipt photo files. */
+    fun exportZip(data: Data): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("grocery-tracker-backup.json"))
+            zip.write(exportJson(data).toByteArray())
+            zip.closeEntry()
+            val seen = mutableSetOf<String>()
+            (data.receipts + data.trashedReceipts).forEach { receipt ->
+                receipt.imagePaths.forEach { path ->
+                    val file = File(path)
+                    if (file.exists() && seen.add(file.name)) {
+                        zip.putNextEntry(ZipEntry("receipts/${file.name}"))
+                        zip.write(file.readBytes())
+                        zip.closeEntry()
+                    }
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    fun parseImportZip(bytes: ByteArray): Data {
+        var json: String? = null
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val content = zip.readBytes()
+                when {
+                    entry.name.endsWith(".json") -> json = content.toString(Charsets.UTF_8)
+                    entry.name.startsWith("receipts/") -> {
+                        val target = File(receiptsDir, File(entry.name).name)
+                        if (!target.exists()) target.writeBytes(content)
+                    }
+                }
+                entry = zip.nextEntry
+            }
+        }
+        val text = json ?: throw IllegalArgumentException(
+            "That zip does not contain a Grocery Tracker backup."
+        )
+        val decoded = decode(JSONObject(text))
+        // Remap photo paths to this device's receipts dir by file name.
+        fun remap(receipt: Receipt) = receipt.copy(
+            imagePaths = receipt.imagePaths.mapNotNull { path ->
+                File(receiptsDir, File(path).name).takeIf { it.exists() }?.absolutePath
+            }
+        )
+        return decoded.copy(
+            receipts = decoded.receipts.map { remap(it) },
+            trashedReceipts = decoded.trashedReceipts.map { remap(it) },
+        )
     }
 
     fun save(data: Data) {
+        runCatching {
+            if (dataFile.exists()) {
+                dataFile.copyTo(
+                    File(dataFile.parentFile, "grocery-data.backup.json"), overwrite = true,
+                )
+            }
+        }
         val tmp = File(dataFile.parentFile, "grocery-data.json.tmp")
         tmp.writeText(encode(data).toString(2))
         tmp.renameTo(dataFile)
