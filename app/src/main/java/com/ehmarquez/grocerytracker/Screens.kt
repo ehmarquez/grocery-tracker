@@ -1117,6 +1117,43 @@ fun ProductDetailScreen(
                 }
             }
         }
+        if (sameUnit.isNotEmpty()) {
+            item {
+                SectionTitle("By store (${basis.label.lowercase()})")
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val byStore = sameUnit.groupBy {
+                            it.receipt.store.ifBlank { "Unknown store" }
+                        }.map { (store, obs) ->
+                            val sortedObs = obs.sortedBy { it.receipt.date }
+                            val storePrices = obs.mapNotNull { it.item.unitPriceFor(basis) }
+                            Triple(store, sortedObs.last(), storePrices)
+                        }.sortedBy { it.second.item.unitPriceFor(basis) ?: Long.MAX_VALUE }
+                        byStore.forEachIndexed { idx, (store, lastObs, storePrices) ->
+                            Row {
+                                Text(
+                                    store + if (idx == 0) " ★" else "",
+                                    modifier = Modifier.weight(1f),
+                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                Text(
+                                    "last ${formatMoney(lastObs.item.unitPriceFor(basis) ?: 0)}/" +
+                                        "${lastObs.item.normalizedUnitLabel} " +
+                                        "(${lastObs.receipt.date.format(shortDateFormat)}) · " +
+                                        "low ${formatMoney(storePrices.min())} · " +
+                                        "avg ${formatMoney(storePrices.sum() / storePrices.size)} · " +
+                                        "${storePrices.size}×",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item { SectionTitle("Purchases") }
         items(observations.sortedByDescending { it.receipt.date }, key = { it.item.id }) { observation ->
             val item = observation.item
