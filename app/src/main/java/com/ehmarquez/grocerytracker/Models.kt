@@ -21,6 +21,9 @@ data class LineItem(
     val grossLineTotalCents: Long? = null,
     /** Discount linked to this item, as a positive amount. */
     val discountCents: Long = 0,
+    /** Pack size for packaged goods, e.g. 18 ct eggs, 2 L milk, 500 g cheese. */
+    val packSize: Double? = null,
+    val packUnit: String = "",
 ) {
     /** Regular-price line total. Old items have no discount, so gross = final. */
     val grossCents: Long get() = grossLineTotalCents ?: (lineTotalCents + discountCents)
@@ -51,18 +54,33 @@ data class LineItem(
         get() = if (quantity > 0.0) normalizedPrice(finalCents / quantity) else null
 
     private fun normalizedPrice(perUnit: Double): Long {
-        val normalized = when (unit.lowercase()) {
-            "lb", "lbs" -> perUnit * LB_PER_KG
-            "g", "ml" -> perUnit * 1000.0
+        val normalized = when {
+            unit.lowercase() in listOf("lb", "lbs") -> perUnit * LB_PER_KG
+            unit.lowercase() in listOf("g", "ml") -> perUnit * 1000.0
+            // Packaged goods sold by the each: divide by pack contents so
+            // 12ct vs 18ct eggs and 2L vs 4L milk compare honestly.
+            packSize != null && packSize > 0 -> when (packUnit.lowercase()) {
+                "g" -> perUnit / packSize * 100.0
+                "kg" -> perUnit / packSize
+                "ml" -> perUnit / packSize * 1000.0
+                "l" -> perUnit / packSize
+                else -> perUnit / packSize
+            }
             else -> perUnit
         }
         return Math.round(normalized)
     }
 
     val normalizedUnitLabel: String
-        get() = when (unit.lowercase()) {
-            "kg", "g", "lb", "lbs" -> "kg"
-            "l", "ml" -> "L"
+        get() = when {
+            unit.lowercase() in listOf("kg", "g", "lb", "lbs") -> "kg"
+            unit.lowercase() in listOf("l", "ml") -> "L"
+            packSize != null && packSize > 0 -> when (packUnit.lowercase()) {
+                "g" -> "100g"
+                "kg" -> "kg"
+                "ml", "l" -> "L"
+                else -> "each"
+            }
             else -> "each"
         }
 

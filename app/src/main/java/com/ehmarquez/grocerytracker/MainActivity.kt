@@ -788,6 +788,8 @@ private class ItemDraft(
     var finalTotal by mutableStateOf(finalTotal)
     /** Gross price per one [unit] (e.g. $/lb or $/kg), synced with gross total. */
     var unitPrice by mutableStateOf(unitPrice)
+    var packSize by mutableStateOf("")
+    var packUnit by mutableStateOf("")
 
     /** Exact copy for merge-undo snapshots. */
     fun copyDraft(): ItemDraft = ItemDraft(
@@ -805,6 +807,7 @@ private class ItemDraft(
         finalTotal = finalTotal,
         originalProductName = originalProductName,
     ).also {
+        it.packSize = packSize; it.packUnit = packUnit
         it.applyToExisting = applyToExisting
         it.applyToFuture = applyToFuture
     }
@@ -877,7 +880,13 @@ fun ReceiptReviewScreen(
                             centsToInput(item.discountCents)
                         } else "",
                         finalTotal = centsToInput(item.finalCents),
-                    )
+                    ).also {
+                        it.packSize = item.packSize?.let { size ->
+                            if (size == size.toLong().toDouble()) size.toLong().toString()
+                            else size.toString()
+                        } ?: ""
+                        it.packUnit = item.packUnit
+                    }
                 )
             }
             if (isEmpty()) add(ItemDraft(java.util.UUID.randomUUID().toString(), "", "", Categories.OTHER, "1", "each", "", false))
@@ -909,6 +918,8 @@ fun ReceiptReviewScreen(
                         productNumber = item.productNumber,
                         grossLineTotalCents = parseMoneyToCents(item.grossTotal),
                         discountCents = parseMoneyToCents(item.discount) ?: 0L,
+                        packSize = item.packSize.toDoubleOrNull(),
+                        packUnit = item.packUnit.trim().lowercase(),
                     )
                 },
             )
@@ -980,6 +991,8 @@ fun ReceiptReviewScreen(
                 lineTotalCents = final, lowConfidence = false,
                 productNumber = item.productNumber.trim(),
                 grossLineTotalCents = gross, discountCents = gross - final,
+                                packSize = item.packSize.toDoubleOrNull(),
+                                packUnit = item.packUnit.trim().lowercase(),
             )
             val override = if (item.applyToExisting || item.applyToFuture) {
                 ProductOverride(item.originalProductName, product, lineItem.category,
@@ -1724,6 +1737,22 @@ fun ReceiptReviewScreen(
                                         "${formatMoney(Math.round(line / qty * LineItem.LB_PER_KG))} / kg",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = item.packSize,
+                                    onValueChange = { item.packSize = it },
+                                    label = { Text("Pack size") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    DropdownField(
+                                        "Pack unit", item.packUnit.ifBlank { "—" },
+                                        listOf("—", "ct", "g", "kg", "ml", "L"),
+                                    ) { item.packUnit = if (it == "—") "" else it.lowercase() }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(

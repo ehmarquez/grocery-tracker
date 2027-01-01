@@ -183,6 +183,8 @@ class GroceryRepository(private val context: Context) {
                     put("productNumber", item.productNumber)
                     put("grossLineTotalCents", item.grossCents)
                     put("discountCents", item.discountCents)
+                    item.packSize?.let { put("packSize", it) }
+                    put("packUnit", item.packUnit)
                 })
             }
         })
@@ -212,6 +214,8 @@ class GroceryRepository(private val context: Context) {
                         item.getLong("grossLineTotalCents")
                     } else null,
                     discountCents = item.optLong("discountCents"),
+                    packSize = if (item.has("packSize")) item.optDouble("packSize") else null,
+                    packUnit = item.optString("packUnit"),
                 )
             }
             val images = mutableListOf<String>()

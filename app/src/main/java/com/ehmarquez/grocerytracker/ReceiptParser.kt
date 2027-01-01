@@ -160,6 +160,8 @@ object ReceiptParser {
                         grossLineTotalCents = amount,
                         lowConfidence = inferCategory(rawName) == Categories.OTHER ||
                             rawName.count { it.isDigit() } > rawName.count { it.isLetter() },
+                        packSize = packSizeOf(rawName)?.first,
+                        packUnit = packSizeOf(rawName)?.second ?: "",
                     )
                     pendingQty?.let { (qty, unitPrice) ->
                         item = item.copy(quantity = qty, unit = "each", unitPriceCents = unitPrice)
@@ -358,6 +360,15 @@ object ReceiptParser {
         return tokens.joinToString(" ") { token ->
             abbreviations[token] ?: token.lowercase().replaceFirstChar { it.uppercase() }
         }
+    }
+
+    /** Pack size from a raw name: "EGGS 18CT" -> 18 ct, "MILK 2L" -> 2 L. */
+    fun packSizeOf(rawName: String): Pair<Double, String>? {
+        val match = Regex("""(\d+(?:\.\d+)?)\s*(CT|PK|KG|G|ML|L)\b""", RegexOption.IGNORE_CASE)
+            .find(rawName) ?: return null
+        val size = match.groupValues[1].toDoubleOrNull() ?: return null
+        if (size <= 0) return null
+        return size to match.groupValues[2].lowercase()
     }
 
     fun inferCategory(rawName: String): String {
