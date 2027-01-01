@@ -98,24 +98,20 @@ fun DashboardScreen(
     onOpenProduct: (String) -> Unit = {},
 ) {
     var periodName by rememberSaveable { mutableStateOf(Period.Month.name) }
-    var period: Period
-        get() = Period.valueOf(periodName)
-        set(value) { periodName = value.name }
+    val period = Period.valueOf(periodName)
     // Anchor date inside the viewed period; ‹ › step it, label tap jumps.
     var anchorEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
-    var anchor: LocalDate
-        get() = LocalDate.ofEpochDay(anchorEpochDay)
-        set(value) { anchorEpochDay = value.toEpochDay() }
+    val anchor = LocalDate.ofEpochDay(anchorEpochDay)
     var showPeriodPicker by remember { mutableStateOf(false) }
     val range = periodRange(period, anchor)
     val isCurrentPeriod = periodRange(period) == range
     fun shiftPeriod(steps: Long) {
-        anchor = when (period) {
+        anchorEpochDay = when (period) {
             Period.Week -> anchor.plusWeeks(steps)
             Period.Month -> anchor.plusMonths(steps)
             Period.Year -> anchor.plusYears(steps)
             Period.All -> anchor
-        }
+        }.toEpochDay()
     }
     val periodLabel = when (period) {
         Period.Week -> "Week of ${range.first.format(shortDateFormat)}, ${range.first.year}"
@@ -185,7 +181,7 @@ fun DashboardScreen(
                                     selected = ym == YearMonth.from(anchor),
                                     enabled = !ym.isAfter(YearMonth.now()),
                                     onClick = {
-                                        anchor = ym.atDay(1)
+                                        anchorEpochDay = ym.atDay(1).toEpochDay()
                                         showPeriodPicker = false
                                     },
                                     label = {
@@ -198,7 +194,7 @@ fun DashboardScreen(
                         }
                     }
                     TextButton(onClick = {
-                        anchor = LocalDate.now(); showPeriodPicker = false
+                        anchorEpochDay = LocalDate.now().toEpochDay(); showPeriodPicker = false
                     }) { Text("Back to current ${period.label.lowercase()}") }
                 }
             },
@@ -216,7 +212,7 @@ fun DashboardScreen(
                 Period.entries.forEach { option ->
                     FilterChip(
                         selected = period == option,
-                        onClick = { period = option },
+                        onClick = { periodName = option.name },
                         label = { Text(option.label) },
                     )
                 }
@@ -551,9 +547,7 @@ fun ReceiptsScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortName by rememberSaveable { mutableStateOf(ReceiptSort.Date.name) }
-    var sort: ReceiptSort
-        get() = ReceiptSort.valueOf(sortName)
-        set(value) { sortName = value.name }
+    val sort = ReceiptSort.valueOf(sortName)
     var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val stores = data.receipts.map { it.store.ifBlank { "Unknown store" } }.distinct().sorted()
 
@@ -678,7 +672,7 @@ fun ReceiptsScreen(
                 ReceiptSort.entries.forEach { option ->
                     FilterChip(
                         selected = sort == option,
-                        onClick = { sort = option },
+                        onClick = { sortName = option.name },
                         label = { Text(option.label) },
                     )
                 }
@@ -866,9 +860,7 @@ fun ItemsScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortName by rememberSaveable { mutableStateOf(ItemSort.Spend.name) }
-    var sort: ItemSort
-        get() = ItemSort.valueOf(sortName)
-        set(value) { sortName = value.name }
+    val sort = ItemSort.valueOf(sortName)
     var categoryFilter by rememberSaveable { mutableStateOf(initialCategory) }
     var storeFilter by rememberSaveable { mutableStateOf(initialStore) }
     var showManage by remember { mutableStateOf(false) }
@@ -979,7 +971,7 @@ fun ItemsScreen(
             ) {
                 Text("Sort:", style = MaterialTheme.typography.labelMedium)
                 ItemSort.entries.forEach { option ->
-                    FilterChip(selected = sort == option, onClick = { sort = option }, label = { Text(option.label) })
+                    FilterChip(selected = sort == option, onClick = { sortName = option.name }, label = { Text(option.label) })
                 }
             }
         }
