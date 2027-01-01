@@ -93,6 +93,9 @@ fun DashboardScreen(
     data: GroceryRepository.Data,
     onOpenReceipt: (String) -> Unit,
     onAdd: () -> Unit,
+    onOpenCategory: (String) -> Unit = {},
+    onOpenStore: (String) -> Unit = {},
+    onOpenProduct: (String) -> Unit = {},
 ) {
     var periodName by rememberSaveable { mutableStateOf(Period.Month.name) }
     var period: Period
@@ -308,7 +311,7 @@ fun DashboardScreen(
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val max = categoryTotals.maxOf { it.value }.coerceAtLeast(1)
                             categoryTotals.forEach { (category, cents) ->
-                                BreakdownRow(category, cents, itemsSpend.coerceAtLeast(1), max)
+                                BreakdownRow(category, cents, itemsSpend.coerceAtLeast(1), max) { onOpenCategory(category) }
                             }
                         }
                     }
@@ -322,7 +325,7 @@ fun DashboardScreen(
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val max = storeTotals.maxOf { it.value }.coerceAtLeast(1)
                             storeTotals.forEach { (store, cents) ->
-                                BreakdownRow(store, cents, totalSpend.coerceAtLeast(1), max)
+                                BreakdownRow(store, cents, totalSpend.coerceAtLeast(1), max) { onOpenStore(store) }
                             }
                         }
                     }
@@ -336,7 +339,7 @@ fun DashboardScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             increases.forEach { (product, pct, latest, unit) ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { onOpenProduct(product) }) {
                                     Icon(Icons.Filled.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(8.dp))
                                     Text(product, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -354,7 +357,7 @@ fun DashboardScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             topProducts.forEach { (product, cents) ->
-                                Row {
+                                Row(modifier = Modifier.clickable { onOpenProduct(product) }) {
                                     Text(product, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(formatMoney(cents), fontWeight = FontWeight.SemiBold)
                                 }
@@ -457,8 +460,8 @@ private fun BarChart(buckets: List<Bucket>) {
 }
 
 @Composable
-private fun BreakdownRow(label: String, cents: Long, total: Long, max: Long) {
-    Column {
+private fun BreakdownRow(label: String, cents: Long, total: Long, max: Long, onClick: () -> Unit = {}) {
+    Column(modifier = Modifier.clickable { onClick() }) {
         Row {
             Text(label, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
@@ -858,14 +861,16 @@ fun ItemsScreen(
     data: GroceryRepository.Data,
     onOpenProduct: (String) -> Unit,
     onManageProducts: (Set<String>, String, String?) -> Unit = { _, _, _ -> },
+    initialCategory: String? = null,
+    initialStore: String? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var sortName by rememberSaveable { mutableStateOf(ItemSort.Spend.name) }
     var sort: ItemSort
         get() = ItemSort.valueOf(sortName)
         set(value) { sortName = value.name }
-    var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var storeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryFilter by rememberSaveable { mutableStateOf(initialCategory) }
+    var storeFilter by rememberSaveable { mutableStateOf(initialStore) }
     var showManage by remember { mutableStateOf(false) }
 
     val categories = data.receipts.flatMap { it.items }.map { it.category }.distinct().sorted()

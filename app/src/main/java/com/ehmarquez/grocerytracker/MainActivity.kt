@@ -160,6 +160,7 @@ fun GroceryApp(repository: GroceryRepository) {
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<GroceryRepository.Data?>(null) }
     var savedDraft by remember { mutableStateOf(repository.loadDraft()) }
+    var itemsPreset by remember { mutableStateOf<Pair<String?, String?>?>(null) }
 
     // Android back gesture/button navigates within the app instead of
     // exiting: close the draft first, then detail screens, then back to
@@ -544,6 +545,9 @@ fun GroceryApp(repository: GroceryRepository) {
                         data = data,
                         onOpenReceipt = { selectedReceiptId = it; tab = Tab.Receipts },
                         onAdd = { tab = Tab.Add },
+                        onOpenCategory = { itemsPreset = it to null; tab = Tab.Items },
+                        onOpenStore = { itemsPreset = null to it; tab = Tab.Items },
+                        onOpenProduct = { selectedProduct = it; tab = Tab.Items },
                     )
                     Tab.Receipts -> {
                         val selected = data.receipts.firstOrNull { it.id == selectedReceiptId }
@@ -580,8 +584,11 @@ fun GroceryApp(repository: GroceryRepository) {
                                 onOpenReceipt = { selectedReceiptId = it; tab = Tab.Receipts },
                             )
                         } else {
+                            key(itemsPreset) {
                             ItemsScreen(
                                 data = data,
+                                initialCategory = itemsPreset?.first,
+                                initialStore = itemsPreset?.second,
                                 onOpenProduct = { selectedProduct = it },
                                 onManageProducts = { sources, target, category ->
                                     persist(data.copy(
@@ -615,6 +622,7 @@ fun GroceryApp(repository: GroceryRepository) {
                                     banner = "Products merged into $target."
                                 },
                             )
+                            }
                         }
                     }
                     Tab.Add -> AddScreen(
