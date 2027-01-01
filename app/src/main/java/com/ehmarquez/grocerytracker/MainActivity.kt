@@ -96,7 +96,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -1331,33 +1335,12 @@ fun ReceiptReviewScreen(
                                 .clickable { showDatePicker = true }
                         )
                     }
-                    OutlinedTextField(
-                        value = totalText,
-                        onValueChange = { totalText = it },
-                        label = { Text("Receipt total $") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
+                    MoneyField(totalText, { totalText = it }, "Receipt total $", Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = subtotalText,
-                        onValueChange = { subtotalText = it },
-                        label = { Text("Subtotal $") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    OutlinedTextField(
-                        value = taxText,
-                        onValueChange = { taxText = it },
-                        label = { Text("Tax $") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
+                    MoneyField(subtotalText, { subtotalText = it }, "Subtotal $", Modifier.weight(1f))
+                    MoneyField(taxText, { taxText = it }, "Tax $", Modifier.weight(1f))
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -1519,9 +1502,17 @@ fun ReceiptReviewScreen(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = item.unitPrice,
-                                    onValueChange = { value ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    val q = (item.quantity.toDoubleOrNull() ?: 1.0) - 1
+                                    if (q > 0) item.quantity = trimNumberInput(q)
+                                }) { Text("Qty −") }
+                                OutlinedButton(onClick = {
+                                    val q = (item.quantity.toDoubleOrNull() ?: 0.0) + 1
+                                    item.quantity = trimNumberInput(q)
+                                }) { Text("Qty +") }
+                            }
+                            MoneyField(item.unitPrice, { value ->
                                         item.unitPrice = value
                                         val qty = item.quantity.toDoubleOrNull()
                                         val price = parseMoneyToCents(value)
@@ -1529,15 +1520,8 @@ fun ReceiptReviewScreen(
                                             item.grossTotal = centsToInput(Math.round(qty * price))
                                             item.syncFinal()
                                         }
-                                    },
-                                    label = { Text("Regular $ / ${item.unit}") },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                )
-                                OutlinedTextField(
-                                    value = item.grossTotal,
-                                    onValueChange = { value ->
+                                    }, "Regular $ / ${item.unit}", Modifier.weight(1f))
+                                MoneyField(item.grossTotal, { value ->
                                         item.grossTotal = value
                                         val qty = item.quantity.toDoubleOrNull()
                                         val line = parseMoneyToCents(value)
@@ -1545,40 +1529,21 @@ fun ReceiptReviewScreen(
                                             item.unitPrice = centsToInput(Math.round(line / qty))
                                         }
                                         item.syncFinal()
-                                    },
-                                    label = { Text("Gross total $") },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                )
+                                    }, "Gross total $", Modifier.weight(1f))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = item.discount,
-                                    onValueChange = { value ->
+                                MoneyField(item.discount, { value ->
                                         item.discount = value
                                         item.syncFinal()
-                                    },
-                                    label = { Text("Discount $") },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                )
-                                OutlinedTextField(
-                                    value = item.finalTotal,
-                                    onValueChange = { value ->
+                                    }, "Discount $", Modifier.weight(1f))
+                                MoneyField(item.finalTotal, { value ->
                                         item.finalTotal = value
                                         val gross = parseMoneyToCents(item.grossTotal)
                                         val final = parseMoneyToCents(value)
                                         if (gross != null && final != null) {
                                             item.discount = centsToInput(gross - final)
                                         }
-                                    },
-                                    label = { Text("Final paid $") },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                )
+                                    }, "Final paid $", Modifier.weight(1f))
                             }
                             val qty = item.quantity.toDoubleOrNull()
                             val line = parseMoneyToCents(item.grossTotal)
@@ -1742,6 +1707,41 @@ private fun MergeValue(value: String, highlighted: Boolean) {
                 .padding(horizontal = 5.dp, vertical = 1.dp)
         } else Modifier,
         fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+    )
+}
+
+@Composable
+/** Money field: tap selects all; typing bare digits 2399 becomes 23.99. */
+@Composable
+fun MoneyField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    var tfv by remember { mutableStateOf(TextFieldValue(value)) }
+    var focused by remember { mutableStateOf(false) }
+    if (!focused && tfv.text != value) tfv = TextFieldValue(value)
+    OutlinedTextField(
+        value = tfv,
+        onValueChange = { new ->
+            val raw = new.text
+            val converted = if (raw.matches(Regex("\\d{3,}"))) {
+                val cents = raw.toLongOrNull()
+                if (cents != null) centsToInput(cents) else raw
+            } else raw
+            tfv = TextFieldValue(converted, TextRange(converted.length))
+            onValueChange(converted)
+        },
+        label = { Text(label) },
+        modifier = modifier.onFocusChanged { state ->
+            focused = state.isFocused
+            if (state.isFocused) tfv = tfv.copy(selection = TextRange(0, tfv.text.length))
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next,
+        ),
     )
 }
 
