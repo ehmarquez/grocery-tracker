@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
@@ -57,6 +58,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,7 +106,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -731,6 +737,7 @@ fun ReceiptReviewScreen(
     var taxText by remember { mutableStateOf(centsToInput(draft.taxCents)) }
     var totalText by remember { mutableStateOf(centsToInput(draft.totalCents)) }
     var showRaw by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val items = remember {
         mutableStateListOf<ItemDraft>().apply {
@@ -1072,6 +1079,28 @@ fun ReceiptReviewScreen(
         )
     }
 
+    if (showDatePicker) {
+        val initialMillis = runCatching {
+            LocalDate.parse(dateText.trim()).atStartOfDay(ZoneOffset.UTC)
+                .toInstant().toEpochMilli()
+        }.getOrNull()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { millis ->
+                        dateText = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC).toLocalDate().toString()
+                    }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            },
+        ) { DatePicker(state = datePickerState) }
+    }
     viewerIndex?.let { start ->
         ReceiptPhotoViewer(draft.imagePaths, start) { viewerIndex = null }
     }
@@ -1212,13 +1241,23 @@ fun ReceiptReviewScreen(
                 SuggestionField("Store", store, knownStores) { store = it }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = dateText,
-                        onValueChange = { dateText = it },
-                        label = { Text("Date (yyyy-mm-dd)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            value = dateText,
+                            onValueChange = { },
+                            readOnly = true,
+                            label = { Text("Date") },
+                            trailingIcon = {
+                                Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick date")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Box(
+                            modifier = Modifier.matchParentSize()
+                                .clickable { showDatePicker = true }
+                        )
+                    }
                     OutlinedTextField(
                         value = totalText,
                         onValueChange = { totalText = it },
